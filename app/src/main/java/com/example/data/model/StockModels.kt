@@ -57,6 +57,7 @@ data class RenderConfig(
     val durationSeconds: Int = 10,
     val removeAudio: Boolean = true,
     val toneMapHdrToSdr: Boolean = true,
+    val lowCpuMode: Boolean = true,
     val outputFileName: String = "gelombang_emas_1080p_30fps.mp4"
 ) {
     val clipDurationMs: Long

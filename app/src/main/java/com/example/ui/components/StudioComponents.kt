@@ -210,7 +210,8 @@ fun HtmlLiveMonitor(
     resolutionBadge: String,
     fpsBadge: String,
     onReload: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPaused: Boolean = false
 ) {
     val wrappedHtml = remember(htmlCode, reloadToken) {
         HtmlSandbox.wrapHtml(htmlCode, deterministicClock = false)
@@ -276,6 +277,11 @@ fun HtmlLiveMonitor(
                                     null
                                 )
                             }
+                            if (isPaused) {
+                                webView.onPause()
+                            } else {
+                                webView.onResume()
+                            }
                         },
                         onRelease = { webView ->
                             runCatching {
@@ -320,7 +326,10 @@ fun HtmlLiveMonitor(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.Black.copy(alpha = 0.62f),
-                    border = BorderStroke(1.dp, SignalPass.copy(alpha = 0.45f))
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPaused) TallyAmber.copy(alpha = 0.55f) else SignalPass.copy(alpha = 0.45f)
+                    )
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -331,10 +340,10 @@ fun HtmlLiveMonitor(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(SignalPass)
+                                .background(if (isPaused) TallyAmber else SignalPass)
                         )
                         Text(
-                            text = "LIVE",
+                            text = if (isPaused) "DIJEDA" else "LIVE",
                             style = MonoSpecStyle.copy(fontSize = 10.sp),
                             color = Color.White
                         )

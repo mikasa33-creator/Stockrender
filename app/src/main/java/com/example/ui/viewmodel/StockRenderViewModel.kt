@@ -42,6 +42,7 @@ import java.util.UUID
 
 enum class AppTab {
     STUDIO,
+    UPSCALE,
     PRESETS,
     HISTORY
 }
@@ -425,6 +426,10 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setOutputFileName(name: String) {
         updateConfig { it.copy(outputFileName = name) }
+    }
+
+    fun setLowCpuMode(enabled: Boolean) {
+        updateConfig { it.copy(lowCpuMode = enabled) }
     }
 
     fun startHtmlRender(hostWebView: WebView) {

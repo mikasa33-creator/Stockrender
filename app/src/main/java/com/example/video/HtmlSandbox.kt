@@ -41,25 +41,7 @@ object HtmlSandbox {
             displayZoomControls = false
         }
 
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean = true
-
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val url = request?.url ?: return emptyResponse()
-                val scheme = url.scheme?.lowercase() ?: ""
-                if (scheme == "data" || scheme == "about" || url.host == "stockrender.invalid") {
-                    return null
-                }
-                // Block any outbound HTTP/HTTPS/file/content requests inside the render sandbox
-                return emptyResponse()
-            }
-        }
+        webView.webViewClient = createSandboxClient()
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onJsAlert(v: WebView?, u: String?, m: String?, r: JsResult?): Boolean {
@@ -84,6 +66,31 @@ object HtmlSandbox {
             }
         }
     }
+
+    fun createSandboxClient(onPageFinished: (() -> Unit)? = null): WebViewClient =
+        object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean = true
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return emptyResponse()
+                val scheme = url.scheme?.lowercase() ?: ""
+                if (scheme == "data" || scheme == "about" || url.host == "stockrender.invalid") {
+                    return null
+                }
+                // Block any outbound HTTP/HTTPS/file/content requests inside the render sandbox
+                return emptyResponse()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                onPageFinished?.invoke()
+            }
+        }
 
     private fun emptyResponse(): WebResourceResponse = WebResourceResponse(
         "text/plain",

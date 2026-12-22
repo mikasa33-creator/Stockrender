@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Tune
@@ -42,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -58,6 +61,7 @@ import com.example.ui.components.RenderStatusDialog
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PresetsScreen
 import com.example.ui.screens.StudioScreen
+import com.example.ui.screens.UpscaleScreen
 import com.example.ui.theme.StockRenderTheme
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioSurface
@@ -65,7 +69,10 @@ import com.example.ui.theme.TallyAmber
 import com.example.ui.theme.TallyAmberContainer
 import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.StockRenderViewModel
+import com.example.ui.viewmodel.UpscaleUiState
+import com.example.ui.viewmodel.UpscaleViewModel
 import com.example.video.ShareHelper
+import kotlinx.coroutines.launch
 
 private data class NavDestination(
     val tab: AppTab,
@@ -82,6 +89,13 @@ private val NAV_DESTINATIONS = listOf(
         selectedIcon = Icons.Rounded.MovieCreation,
         unselectedIcon = Icons.Outlined.MovieCreation,
         testTag = "nav_studio"
+    ),
+    NavDestination(
+        tab = AppTab.UPSCALE,
+        label = "Upscale",
+        selectedIcon = Icons.Rounded.AutoFixHigh,
+        unselectedIcon = Icons.Outlined.AutoFixHigh,
+        testTag = "nav_upscale"
     ),
     NavDestination(
         tab = AppTab.PRESETS,
@@ -117,14 +131,17 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun StockRenderApp(
-    viewModel: StockRenderViewModel = viewModel()
+    viewModel: StockRenderViewModel = viewModel(),
+    upscaleViewModel: UpscaleViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val upscaleUiState by upscaleViewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val savedTemplates by viewModel.savedTemplates.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
@@ -185,10 +202,15 @@ private fun StockRenderApp(
                 ) { innerPadding ->
                     AppTabContent(
                         uiState = uiState,
+                        upscaleUiState = upscaleUiState,
                         presets = presets,
                         savedTemplates = savedTemplates,
                         jobs = jobs,
                         viewModel = viewModel,
+                        upscaleViewModel = upscaleViewModel,
+                        onShowMessage = { msg ->
+                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                        },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -231,10 +253,15 @@ private fun StockRenderApp(
             ) { innerPadding ->
                 AppTabContent(
                     uiState = uiState,
+                    upscaleUiState = upscaleUiState,
                     presets = presets,
                     savedTemplates = savedTemplates,
                     jobs = jobs,
                     viewModel = viewModel,
+                    upscaleViewModel = upscaleViewModel,
+                    onShowMessage = { msg ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -297,10 +324,13 @@ private fun NavIconWithBadge(
 @Composable
 private fun AppTabContent(
     uiState: com.example.ui.viewmodel.StudioUiState,
+    upscaleUiState: UpscaleUiState,
     presets: List<com.example.data.local.RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
     jobs: List<com.example.data.local.RenderJobEntity>,
     viewModel: StockRenderViewModel,
+    upscaleViewModel: UpscaleViewModel,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
@@ -311,6 +341,11 @@ private fun AppTabContent(
                     presets = presets,
                     savedTemplates = savedTemplates,
                     viewModel = viewModel
+                )
+                AppTab.UPSCALE -> UpscaleScreen(
+                    uiState = upscaleUiState,
+                    viewModel = upscaleViewModel,
+                    onShowMessage = onShowMessage
                 )
                 AppTab.PRESETS -> PresetsScreen(
                     presets = presets,

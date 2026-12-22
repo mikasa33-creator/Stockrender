@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -61,6 +62,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -213,7 +216,8 @@ fun StudioScreen(
                         aspectRatio = uiState.config.aspectTarget.ratio,
                         resolutionBadge = "${targetW}×${targetH}",
                         fpsBadge = uiState.config.frameRate.label,
-                        onReload = { viewModel.reloadPreview() }
+                        onReload = { viewModel.reloadPreview() },
+                        isPaused = uiState.renderStatus is RenderStatus.Rendering
                     )
                 }
 
@@ -632,6 +636,47 @@ fun StudioScreen(
                             ),
                             modifier = Modifier.testTag("bitrate_slider")
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EnergySavingsLeaf,
+                                    contentDescription = null,
+                                    tint = SignalPass,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Mode Hemat CPU (Helio G99)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Ringankan beban render WebView & batasi thread agar HP tetap adem.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = uiState.config.lowCpuMode,
+                                onCheckedChange = viewModel::setLowCpuMode,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = TallyAmber
+                                ),
+                                modifier = Modifier.testTag("studio_low_cpu_switch")
+                            )
+                        }
                     }
                 }
 

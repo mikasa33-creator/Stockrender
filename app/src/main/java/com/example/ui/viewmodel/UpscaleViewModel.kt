@@ -1,0 +1,213 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.image.GpuCapabilityInfo
+import com.example.image.GpuImageUpscaler
+import com.example.image.SavedUpscaleFile
+import com.example.image.UpscaleFactor
+import com.example.image.UpscaleOutputFormat
+import com.example.image.UpscaleProfile
+import com.example.image.UpscaleResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface UpscaleStatus {
+    data object Idle : UpscaleStatus
+    data class Processing(val percent: Int, val stageLabel: String) : UpscaleStatus
+    data class Done(val result: UpscaleResult) : UpscaleStatus
+    data class Error(val message: String) : UpscaleStatus
+}
+
+data class UpscaleUiState(
+    val gpuCapability: GpuCapabilityInfo,
+    val sourceUri: Uri? = null,
+    val sourceBitmap: Bitmap? = null,
+    val sourceLabel: String = "",
+    val factor: UpscaleFactor = UpscaleFactor.X2,
+    val profile: UpscaleProfile = UpscaleProfile.PHOTO,
+    val outputFormat: UpscaleOutputFormat = UpscaleOutputFormat.JPEG_95,
+    val lowCpuMode: Boolean = true,
+    val status: UpscaleStatus = UpscaleStatus.Idle,
+    val savedFile: SavedUpscaleFile? = null,
+    val isSaving: Boolean = false,
+    val message: String? = null
+)
+
+class UpscaleViewModel(application: Application) : AndroidViewModel(application) {
+    private val _uiState = MutableStateFlow(
+        UpscaleUiState(
+            gpuCapability = GpuImageUpscaler.detectVulkanCapabilities(application)
+        )
+    )
+    val uiState: StateFlow<UpscaleUiState> = _uiState.asStateFlow()
+
+    private var upscaleJob: Job? = null
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    fun pickImage(uri: Uri) {
+        upscaleJob?.cancel()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GpuImageUpscaler.decodeBoundedBitmap(
+                    context = getApplication(),
+                    uri = uri,
+                    maxSide = 2560
+                )
+            }
+            result.onSuccess { bmp ->
+                val label = uri.lastPathSegment?.substringAfterLast('/') ?: "gambar_input"
+                _uiState.update { state ->
+                    // Recycle previous upscaled output safely
+                    val prevOut = (state.status as? UpscaleStatus.Done)?.result?.outputBitmap
+                    if (prevOut != null && prevOut != bmp && !prevOut.isRecycled) {
+                        runCatching { prevOut.recycle() }
+                    }
+                    state.copy(
+                        sourceUri = uri,
+                        sourceBitmap = bmp,
+                        sourceLabel = label,
+                        status = UpscaleStatus.Idle,
+                        savedFile = null,
+                        message = "Gambar dimuat (${bmp.width}×${bmp.height} px)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(message = "Gagal memuat gambar: ${err.localizedMessage ?: "format tidak didukung"}")
+                }
+            }
+        }
+    }
+
+    fun setFactor(factor: UpscaleFactor) {
+        _uiState.update { it.copy(factor = factor, savedFile = null) }
+    }
+
+    fun setProfile(profile: UpscaleProfile) {
+        _uiState.update { it.copy(profile = profile, savedFile = null) }
+    }
+
+    fun setOutputFormat(format: UpscaleOutputFormat) {
+        _uiState.update { it.copy(outputFormat = format, savedFile = null) }
+    }
+
+    fun setLowCpuMode(enabled: Boolean) {
+        _uiState.update { it.copy(lowCpuMode = enabled) }
+    }
+
+    fun startUpscale() {
+        val current = _uiState.value
+        val src = current.sourceBitmap ?: run {
+            _uiState.update { it.copy(message = "Pilih gambar dari galeri terlebih dahulu.") }
+            return
+        }
+
+        upscaleJob?.cancel()
+        _uiState.update {
+            it.copy(
+                status = UpscaleStatus.Processing(0, "Menyiapkan shader GPU…"),
+                savedFile = null,
+                message = null
+            )
+        }
+
+        upscaleJob = viewModelScope.launch {
+            try {
+                val res = GpuImageUpscaler.upscale(
+                    context = getApplication(),
+                    source = src,
+                    factor = current.factor,
+                    profile = current.profile,
+                    lowCpuMode = current.lowCpuMode,
+                    onProgress = { pct, label ->
+                        _uiState.update { s ->
+                            if (s.status is UpscaleStatus.Processing) {
+                                s.copy(status = UpscaleStatus.Processing(pct, label))
+                            } else s
+                        }
+                    }
+                )
+                res.onSuccess { upscaleResult ->
+                    _uiState.update {
+                        it.copy(
+                            status = UpscaleStatus.Done(upscaleResult),
+                            message = "Selesai dalam ${(upscaleResult.elapsedMs / 1000.0).let { sec -> "%.2f".format(sec) }} dtk (${upscaleResult.engineUsed})."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            status = UpscaleStatus.Error(
+                                err.localizedMessage ?: "Gagal memproses upscale gambar."
+                            )
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        status = UpscaleStatus.Idle,
+                        message = "Proses upscale dibatalkan."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpscale() {
+        upscaleJob?.cancel()
+        upscaleJob = null
+    }
+
+    fun saveResult() {
+        val current = _uiState.value
+        val done = current.status as? UpscaleStatus.Done ?: return
+        if (current.isSaving) return
+
+        _uiState.update { it.copy(isSaving = true) }
+        viewModelScope.launch {
+            val stem = current.sourceLabel.substringBeforeLast('.').ifBlank { "stockrender_upscale" }
+            val saved = GpuImageUpscaler.saveToGallery(
+                context = getApplication(),
+                bitmap = done.result.outputBitmap,
+                format = current.outputFormat,
+                baseName = stem
+            )
+            saved.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        savedFile = file,
+                        message = "Disimpan ke Pictures/StockRender/${file.fileName}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        message = "Gagal menyimpan gambar: ${err.localizedMessage ?: "kesalahan penyimpanan"}"
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        upscaleJob?.cancel()
+        super.onCleared()
+    }
+}

@@ -19,7 +19,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.view.View
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
 import com.example.data.model.RenderConfig
 import com.example.data.model.VideoCodec
@@ -28,6 +27,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -112,14 +114,20 @@ class HtmlVideoRenderEngine(
                     resolveEncoderAndSize(preferredMime, requestedW, requestedH)
 
                 val bitrateBps = (config.bitrateMbps.coerceIn(8, 100)) * 1_000_000
-                // Scale capture resolution safely (keep crisp native CSS px up to 1920 long side)
-                val maxCaptureLong = 1920
+                // Adaptive capture resolution: Eco Mode (Helio G99) caps internal WebView rasterization
+                // at 1280px long side (2.25x less CPU work at 1080p) while still encoding full target size.
+                val maxCaptureLong = if (config.lowCpuMode) 1280 else 1920
                 val scaleToCapture = minOf(
                     1f,
                     maxCaptureLong.toFloat() / maxOf(finalW, finalH).toFloat()
                 )
                 val captureW = (((finalW * scaleToCapture).roundToInt() + 1) and 1.inv()).coerceAtLeast(320)
                 val captureH = (((finalH * scaleToCapture).roundToInt() + 1) and 1.inv()).coerceAtLeast(320)
+                val stripeCount = if (config.lowCpuMode) {
+                    2 // Keep big Cortex-A76 cores cool without starving UI/thermal throttling
+                } else {
+                    Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+                }
 
                 // Prepare sandboxed WebView with deterministic frame clock
                 HtmlSandbox.applySandboxSettings(hostWebView)
@@ -133,7 +141,7 @@ class HtmlVideoRenderEngine(
                     throw IllegalStateException("Halaman HTML gagal dimuat dalam batas waktu.")
                 }
                 // Warm up initial script execution
-                delay(120)
+                delay(if (config.lowCpuMode) 160 else 120)
 
                 // Prepare MediaCodec & MediaMuxer
                 val exportCacheDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
@@ -146,12 +154,11 @@ class HtmlVideoRenderEngine(
                     )
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                        setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                    }
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (config.lowCpuMode) 2 else 1)
+                    setInteger(MediaFormat.KEY_PRIORITY, if (config.lowCpuMode) 1 else 0)
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                 }
 
                 val mediaCodec = if (codecInfo != null) {
@@ -176,14 +183,19 @@ class HtmlVideoRenderEngine(
                 }
                 val activeEncodeBitmap = encodeBitmap ?: captureBitmap
                 val scaleCanvas = if (needScale) Canvas(activeEncodeBitmap) else null
-                val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+                val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
                 val srcRect = Rect(0, 0, captureW, captureH)
                 val dstRect = Rect(0, 0, finalW, finalH)
 
                 val argbPixels = IntArray(finalW * finalH)
+                // Pre-allocated per-stripe reusable row buffers (zero allocation per frame)
+                val yRowScratch = Array(stripeCount) { ByteArray(finalW) }
+                val uRowScratch = Array(stripeCount) { ByteArray(finalW / 2) }
+                val vRowScratch = Array(stripeCount) { ByteArray(finalW / 2) }
 
-                // Small live preview bitmap for progress dialog
-                val previewMax = 480
+                // Small live preview bitmap for progress dialog (throttled in Eco mode)
+                val previewMax = if (config.lowCpuMode) 320 else 480
+                val previewEveryN = if (config.lowCpuMode) 10 else 4
                 val pScale = minOf(1f, previewMax.toFloat() / maxOf(captureW, captureH))
                 val pW = (captureW * pScale).roundToInt().coerceAtLeast(160)
                 val pH = (captureH * pScale).roundToInt().coerceAtLeast(120)
@@ -257,7 +269,16 @@ class HtmlVideoRenderEngine(
                                 val image: Image? = mediaCodec.getInputImage(inIdx)
                                 val bufferSize: Int
                                 if (image != null) {
-                                    fillYuv420ImageBT709(image, argbPixels, finalW, finalH)
+                                    fillYuv420ImageBT709Fast(
+                                        image = image,
+                                        argb = argbPixels,
+                                        width = finalW,
+                                        height = finalH,
+                                        stripeCount = stripeCount,
+                                        yRowScratch = yRowScratch,
+                                        uRowScratch = uRowScratch,
+                                        vRowScratch = vRowScratch
+                                    )
                                     val ySize = finalW * finalH
                                     bufferSize = ySize + ySize / 2
                                     image.close()
@@ -291,7 +312,7 @@ class HtmlVideoRenderEngine(
                     val etaMs = ((totalFrames - doneCount) * avgPerFrameMs).toLong().coerceAtLeast(0L)
                     val pct = ((doneCount * 100f) / totalFrames).roundToInt().coerceIn(0, 99)
 
-                    val updatedPreview = if (frameIdx == 0 || frameIdx % 4 == 0 || doneCount == totalFrames) {
+                    val updatedPreview = if (frameIdx == 0 || frameIdx % previewEveryN == 0 || doneCount == totalFrames) {
                         previewCanvas.drawBitmap(captureBitmap, srcRect, previewDstRect, scalePaint)
                         previewBitmap.copy(Bitmap.Config.ARGB_8888, false)
                     } else null
@@ -304,6 +325,11 @@ class HtmlVideoRenderEngine(
                         etaMs = etaMs,
                         previewBitmap = updatedPreview
                     )
+
+                    if (config.lowCpuMode && frameIdx % 2 == 1) {
+                        // Brief cooperative yield so Helio G99 UI/compositor stays responsive & cool
+                        delay(4L)
+                    }
                 }
 
                 // Signal End of Stream
@@ -402,24 +428,11 @@ class HtmlVideoRenderEngine(
 
     private suspend fun loadHtmlAndAwait(webView: WebView, wrappedHtml: String): Boolean =
         suspendCancellableCoroutine { cont ->
-            val previousClient = webView.webViewClient
-            webView.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: android.webkit.WebResourceRequest?
-                ): Boolean = true
-
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: android.webkit.WebResourceRequest?
-                ): android.webkit.WebResourceResponse? {
-                    return previousClient.shouldInterceptRequest(view, request)
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
+            webView.webViewClient = HtmlSandbox.createSandboxClient(
+                onPageFinished = {
                     if (cont.isActive) cont.resume(true)
                 }
-            }
+            )
             webView.loadDataWithBaseURL(
                 HtmlSandbox.SAFE_BASE_URL,
                 wrappedHtml,
@@ -453,13 +466,24 @@ class HtmlVideoRenderEngine(
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { it.isEncoder }
 
+        fun isHardwareCodec(info: MediaCodecInfo): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                info.isHardwareAccelerated && !info.isSoftwareOnly
+            } else {
+                val n = info.name.lowercase()
+                !n.startsWith("omx.google.") && !n.startsWith("c2.android.") && !n.contains("sw")
+            }
+        }
+
         fun findCodec(mime: String, w: Int, h: Int): MediaCodecInfo? {
-            return list.firstOrNull { info ->
+            val candidates = list.filter { info ->
                 info.supportedTypes.any { it.equals(mime, ignoreCase = true) } && runCatching {
                     val caps = info.getCapabilitiesForType(mime)
                     caps.videoCapabilities?.isSizeSupported(w, h) == true
                 }.getOrDefault(false)
             }
+            // Strongly prefer hardware encoders (e.g., MediaTek Vcodec on Helio G99) over software codecs
+            return candidates.firstOrNull { isHardwareCodec(it) } ?: candidates.firstOrNull()
         }
 
         findCodec(preferredMime, reqW, reqH)?.let {
@@ -512,17 +536,27 @@ class HtmlVideoRenderEngine(
     }
 
     /**
-     * Converts ARGB pixels directly into a MediaCodec Image using BT.709 limited-range math,
-     * honoring plane rowStride and pixelStride for both NV12 and I420 hardware encoders.
+     * Multi-core row-striped BT.709 limited-range ARGB -> YUV420 converter.
+     * Uses bulk ByteArray row writes into duplicated ByteBuffer slices (API 24+ safe)
+     * to avoid millions of single-byte JNI put() calls on CPUs like Helio G99.
      */
-    private fun fillYuv420ImageBT709(image: Image, argb: IntArray, width: Int, height: Int) {
+    private suspend fun fillYuv420ImageBT709Fast(
+        image: Image,
+        argb: IntArray,
+        width: Int,
+        height: Int,
+        stripeCount: Int,
+        yRowScratch: Array<ByteArray>,
+        uRowScratch: Array<ByteArray>,
+        vRowScratch: Array<ByteArray>
+    ) = coroutineScope {
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
 
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
+        val yBufBase = yPlane.buffer
+        val uBufBase = uPlane.buffer
+        val vBufBase = vPlane.buffer
         val yRowStride = yPlane.rowStride
         val yPixelStride = yPlane.pixelStride
         val uRowStride = uPlane.rowStride
@@ -530,37 +564,146 @@ class HtmlVideoRenderEngine(
         val vRowStride = vPlane.rowStride
         val vPixelStride = vPlane.pixelStride
 
-        yBuf.clear()
-        uBuf.clear()
-        vBuf.clear()
+        yBufBase.clear()
+        uBufBase.clear()
+        vBufBase.clear()
 
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            val yBase = y * yRowStride
-            val uvRow = y shr 1
-            val uBase = uvRow * uRowStride
-            val vBase = uvRow * vRowStride
+        val evenStripes = stripeCount.coerceIn(1, 4)
+        val halfH = height / 2
+        val halfW = width / 2
+        val uvRowsPerStripe = ((halfH + evenStripes - 1) / evenStripes).coerceAtLeast(1)
 
-            for (x in 0 until width) {
-                val c = argb[rowOffset + x]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
+        val planarY = yPixelStride == 1
+        val planarUv = uPixelStride == 1 && vPixelStride == 1
 
-                // BT.709 Limited Range (Rec.709 SDR for Adobe Stock)
-                val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
-                val yIdx = yBase + x * yPixelStride
-                yBuf.put(yIdx, lum.coerceIn(16, 235).toByte())
+        (0 until evenStripes).map { stripeIdx ->
+            async(Dispatchers.Default) {
+                val uvRowStart = stripeIdx * uvRowsPerStripe
+                val uvRowEnd = minOf(halfH, uvRowStart + uvRowsPerStripe)
+                if (uvRowStart >= uvRowEnd) return@async
 
-                if ((y and 1) == 0 && (x and 1) == 0) {
-                    val uVal = (((-26 * r - 87 * g + 112 * b) + 128) shr 8) + 128
-                    val vVal = (((112 * r - 102 * g - 10 * b) + 128) shr 8) + 128
-                    val uvCol = x shr 1
-                    uBuf.put(uBase + uvCol * uPixelStride, uVal.coerceIn(16, 240).toByte())
-                    vBuf.put(vBase + uvCol * vPixelStride, vVal.coerceIn(16, 240).toByte())
+                val yBuf = yBufBase.duplicate()
+                val uBuf = uBufBase.duplicate()
+                val vBuf = vBufBase.duplicate()
+                val yRow = yRowScratch[stripeIdx]
+                val uRow = uRowScratch[stripeIdx]
+                val vRow = vRowScratch[stripeIdx]
+
+                for (uvRow in uvRowStart until uvRowEnd) {
+                    val y0 = uvRow shl 1
+                    val y1 = y0 + 1
+
+                    // Row y0 (also computes U/V subsampled at even x)
+                    val srcOffset0 = y0 * width
+                    val yBase0 = y0 * yRowStride
+                    val uBase = uvRow * uRowStride
+                    val vBase = uvRow * vRowStride
+
+                    if (planarY && planarUv) {
+                        var uvCol = 0
+                        var x = 0
+                        while (x < width) {
+                            val c = argb[srcOffset0 + x]
+                            val r = (c shr 16) and 0xFF
+                            val g = (c shr 8) and 0xFF
+                            val b = c and 0xFF
+                            val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
+                            yRow[x] = lum.coerceIn(16, 235).toByte()
+
+                            val uVal = (((-26 * r - 87 * g + 112 * b) + 128) shr 8) + 128
+                            val vVal = (((112 * r - 102 * g - 10 * b) + 128) shr 8) + 128
+                            uRow[uvCol] = uVal.coerceIn(16, 240).toByte()
+                            vRow[uvCol] = vVal.coerceIn(16, 240).toByte()
+                            uvCol++
+
+                            val xNext = x + 1
+                            if (xNext < width) {
+                                val c2 = argb[srcOffset0 + xNext]
+                                val r2 = (c2 shr 16) and 0xFF
+                                val g2 = (c2 shr 8) and 0xFF
+                                val b2 = c2 and 0xFF
+                                val lum2 = (((47 * r2 + 157 * g2 + 16 * b2) + 128) shr 8) + 16
+                                yRow[xNext] = lum2.coerceIn(16, 235).toByte()
+                            }
+                            x += 2
+                        }
+                        yBuf.position(yBase0)
+                        yBuf.put(yRow, 0, width)
+                        uBuf.position(uBase)
+                        uBuf.put(uRow, 0, halfW)
+                        vBuf.position(vBase)
+                        vBuf.put(vRow, 0, halfW)
+                    } else {
+                        var uvCol = 0
+                        var x = 0
+                        while (x < width) {
+                            val c = argb[srcOffset0 + x]
+                            val r = (c shr 16) and 0xFF
+                            val g = (c shr 8) and 0xFF
+                            val b = c and 0xFF
+                            val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
+                            if (planarY) {
+                                yRow[x] = lum.coerceIn(16, 235).toByte()
+                            } else {
+                                yBuf.put(yBase0 + x * yPixelStride, lum.coerceIn(16, 235).toByte())
+                            }
+
+                            val uVal = (((-26 * r - 87 * g + 112 * b) + 128) shr 8) + 128
+                            val vVal = (((112 * r - 102 * g - 10 * b) + 128) shr 8) + 128
+                            uBuf.put(uBase + uvCol * uPixelStride, uVal.coerceIn(16, 240).toByte())
+                            vBuf.put(vBase + uvCol * vPixelStride, vVal.coerceIn(16, 240).toByte())
+                            uvCol++
+
+                            val xNext = x + 1
+                            if (xNext < width) {
+                                val c2 = argb[srcOffset0 + xNext]
+                                val r2 = (c2 shr 16) and 0xFF
+                                val g2 = (c2 shr 8) and 0xFF
+                                val b2 = c2 and 0xFF
+                                val lum2 = (((47 * r2 + 157 * g2 + 16 * b2) + 128) shr 8) + 16
+                                if (planarY) {
+                                    yRow[xNext] = lum2.coerceIn(16, 235).toByte()
+                                } else {
+                                    yBuf.put(yBase0 + xNext * yPixelStride, lum2.coerceIn(16, 235).toByte())
+                                }
+                            }
+                            x += 2
+                        }
+                        if (planarY) {
+                            yBuf.position(yBase0)
+                            yBuf.put(yRow, 0, width)
+                        }
+                    }
+
+                    // Row y1 (luminance only)
+                    if (y1 < height) {
+                        val srcOffset1 = y1 * width
+                        val yBase1 = y1 * yRowStride
+                        if (planarY) {
+                            for (x in 0 until width) {
+                                val c = argb[srcOffset1 + x]
+                                val r = (c shr 16) and 0xFF
+                                val g = (c shr 8) and 0xFF
+                                val b = c and 0xFF
+                                val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
+                                yRow[x] = lum.coerceIn(16, 235).toByte()
+                            }
+                            yBuf.position(yBase1)
+                            yBuf.put(yRow, 0, width)
+                        } else {
+                            for (x in 0 until width) {
+                                val c = argb[srcOffset1 + x]
+                                val r = (c shr 16) and 0xFF
+                                val g = (c shr 8) and 0xFF
+                                val b = c and 0xFF
+                                val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
+                                yBuf.put(yBase1 + x * yPixelStride, lum.coerceIn(16, 235).toByte())
+                            }
+                        }
+                    }
                 }
             }
-        }
+        }.awaitAll()
     }
 
     private fun fillNv12BufferBT709(buf: java.nio.ByteBuffer, argb: IntArray, width: Int, height: Int) {
