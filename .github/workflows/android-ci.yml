@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     name: Build Debug APK, Lint & Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -30,13 +30,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK & API 37
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          mkdir -p "$HOME/.android" "$HOME/.config/.android"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" || \
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" || true
+          else
+            echo "Warning: sdkmanager not found; relying on Gradle auto-provisioning"
+          fi
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
@@ -61,9 +73,9 @@ jobs:
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --stacktrace
+            ./gradlew :app:assembleDebug --stacktrace --no-daemon
           else
-            gradle :app:assembleDebug --stacktrace
+            gradle :app:assembleDebug --stacktrace --no-daemon
           fi
 
       - name: Upload Debug APK Artifact
@@ -78,18 +90,18 @@ jobs:
         if: always()
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            ./gradlew :app:lintDebug --stacktrace
+            ./gradlew :app:lintDebug --stacktrace --no-daemon
           else
-            gradle :app:lintDebug --stacktrace
+            gradle :app:lintDebug --stacktrace --no-daemon
           fi
 
       - name: Run Unit Tests
         if: always()
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            ./gradlew :app:testDebugUnitTest --stacktrace
+            ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
           else
-            gradle :app:testDebugUnitTest --stacktrace
+            gradle :app:testDebugUnitTest --stacktrace --no-daemon
           fi
 
       - name: Upload Lint Report
