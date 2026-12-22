@@ -153,7 +153,7 @@ fun HistoryScreen(
                 )
                 Spacer(modifier = Modifier.height(20.dp))
                 Text(
-                    text = stringResource(R.string.history_title),
+                    text = stringResource(R.string.history_empty),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
