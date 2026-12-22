@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.time.Duration
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -189,7 +190,7 @@ object GpuImageUpscaler {
 
         half4 main(float2 fragCoord) {
             float2 globalDst = fragCoord + uTileOffset;
-            float2 srcPos = ((globalDst + float2(0.5)) / uDstSize) * uSrcSize - uSrcOffset;
+            float2 srcPos = (globalDst / uDstSize) * uSrcSize - uSrcOffset;
 
             half3 baseColor = sampleCatmullRom(srcPos);
 
@@ -455,8 +456,9 @@ object GpuImageUpscaler {
         val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         val shader = RuntimeShader(UPSCALER_AGSL_SHADER)
 
-        val renderer = HardwareRenderer()
+        val renderer = HardwareRenderer().apply { isOpaque = true }
         val node = RenderNode("stockrender_upscale")
+        val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
         var doneTiles = 0
 
         try {
@@ -519,22 +521,32 @@ object GpuImageUpscaler {
                         val img = imageReader.acquireLatestImage()
                             ?: error("GPU ImageReader tidak mengembalikan frame.")
                         try {
-                            val plane = img.planes[0]
-                            val buf = plane.buffer
-                            val pixelStride = plane.pixelStride
-                            val rowStride = plane.rowStride
-                            val rowPadding = rowStride - pixelStride * tw
-                            val tileBitmap = Bitmap.createBitmap(
-                                tw + max(0, rowPadding / pixelStride),
-                                th,
-                                Bitmap.Config.ARGB_8888
-                            )
-                            buf.rewind()
-                            tileBitmap.copyPixelsFromBuffer(buf)
-                            val crop = android.graphics.Rect(0, 0, tw, th)
-                            val dst = android.graphics.Rect(dstX, dstY, dstX + tw, dstY + th)
-                            outCanvas.drawBitmap(tileBitmap, crop, dst, blitPaint)
-                            tileBitmap.recycle()
+                            // Wait for GPU shader completion before reading back the HardwareBuffer.
+                            // Use Bitmap.wrapHardwareBuffer() + copy(ARGB_8888) so ARM Mali AFBC
+                            // compressed buffers (e.g. Helio G99) and padded rowStrides are decoded
+                            // cleanly by the GPU instead of yielding striped/corrupted noise.
+                            runCatching { img.fence.await(Duration.ofSeconds(2)) }
+                            val hwBuffer = img.hardwareBuffer
+                                ?: error("HardwareBuffer GPU tidak tersedia.")
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, srgb)
+                                    ?: error("Gagal membungkus HardwareBuffer menjadi Bitmap.")
+                                try {
+                                    val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                        ?: error("Gagal menyalin hasil shader GPU ke memori CPU.")
+                                    try {
+                                        val crop = android.graphics.Rect(0, 0, tw, th)
+                                        val dst = android.graphics.Rect(dstX, dstY, dstX + tw, dstY + th)
+                                        outCanvas.drawBitmap(swBitmap, crop, dst, blitPaint)
+                                    } finally {
+                                        swBitmap.recycle()
+                                    }
+                                } finally {
+                                    hwBitmap.recycle()
+                                }
+                            } finally {
+                                hwBuffer.close()
+                            }
                         } finally {
                             img.close()
                         }

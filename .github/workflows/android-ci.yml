@@ -175,7 +175,7 @@ jobs:
 
             ### Perubahan Utama
             - **Fix Blackscreen Render MP4**: WebView render kini aktif dalam batas layar (di belakang UI), memakai `LAYER_TYPE_SOFTWARE` untuk HTML/Canvas/SVG/CSS (mencegah frame hitam di GPU Helio G99/Mali), sinkronisasi `postVisualStateCallback` sebelum `draw()`, resize otomatis frame 0, pemulihan frame hitam awal, dan konversi NV12 lebih cepat.
-            - **Fix Upscale Gambar**: Memperbaiki bug pembacaan dimensi gambar (`decodeBoundedBitmap`), mendukung `ImageDecoder` (Android 9+) dengan koreksi rotasi EXIF otomatis dan fallback `BitmapFactory` aman.
+            - **Fix Upscale Gambar (Vulkan/Mali AFBC)**: Membaca hasil shader GPU melalui `SyncFence` + `Bitmap.wrapHardwareBuffer` (bukan raw buffer CPU) agar bebas garis hitam/noise terkompresi di GPU Mali-G57 Helio G99, plus perbaikan pembacaan dimensi gambar (`ImageDecoder` + koreksi EXIF).
             - **Optimasi Helio G99**: Mode hemat CPU untuk render MP4 dan Upscale gambar offline gaya Upscayl.
 
             > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android.
