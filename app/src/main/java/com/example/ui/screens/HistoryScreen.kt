@@ -158,7 +158,7 @@ fun HistoryScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Video footage yang selesai dirender akan muncul di sini lengkap dengan ekspor CSV metadata Adobe Stock.",
+                    text = stringResource(R.string.history_empty_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
