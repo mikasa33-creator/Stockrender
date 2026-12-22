@@ -40,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.AiAnimationStyle
@@ -110,7 +112,7 @@ fun AiGeneratorSheet(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Generator Animasi AI",
+                        text = stringResource(R.string.ai_generator_title),
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -162,7 +164,7 @@ fun AiGeneratorSheet(
             }
 
             Text(
-                text = "Gaya Teknis",
+                text = stringResource(R.string.ai_technical_style),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
