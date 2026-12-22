@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -183,7 +185,7 @@ private fun StockRenderApp(
                                     historyCount = jobs.size
                                 )
                             },
-                            label = { Text(dest.label) },
+                            label = { Text(navLabel(dest.tab)) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = TallyAmber,
                                 selectedTextColor = TallyAmber,
@@ -237,7 +239,7 @@ private fun StockRenderApp(
                                         historyCount = jobs.size
                                     )
                                 },
-                                label = { Text(dest.label) },
+                                label = { Text(navLabel(dest.tab)) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = TallyAmber,
                                     selectedTextColor = TallyAmber,
@@ -294,6 +296,15 @@ private fun StockRenderApp(
             onDismiss = { viewModel.closeAiSheet() }
         )
     }
+}
+
+@Composable
+@Composable
+private fun navLabel(tab: AppTab): String = when (tab) {
+    AppTab.STUDIO -> stringResource(R.string.nav_studio)
+    AppTab.UPSCALE -> stringResource(R.string.nav_upscale)
+    AppTab.PRESETS -> stringResource(R.string.nav_presets)
+    AppTab.HISTORY -> stringResource(R.string.nav_history)
 }
 
 @Composable
