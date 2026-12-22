@@ -101,14 +101,14 @@ private val NAV_DESTINATIONS = listOf(
     ),
     NavDestination(
         tab = AppTab.PRESETS,
-        label = "Preset",
+        label = "Presets",
         selectedIcon = Icons.Rounded.Tune,
         unselectedIcon = Icons.Outlined.Tune,
         testTag = "nav_presets"
     ),
     NavDestination(
         tab = AppTab.HISTORY,
-        label = "Riwayat",
+        label = "History",
         selectedIcon = Icons.Rounded.History,
         unselectedIcon = Icons.Outlined.History,
         testTag = "nav_history"
@@ -324,7 +324,7 @@ private fun NavIconWithBadge(
                 }
             }
         ) {
-            Icon(imageVector = icon, contentDescription = dest.label)
+            Icon(imageVector = icon, contentDescription = navLabel(dest.tab))
         }
     } else {
         Icon(imageVector = icon, contentDescription = dest.label)
