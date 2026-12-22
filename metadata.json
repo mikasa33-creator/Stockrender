@@ -1,0 +1,6 @@
+{
+  "name": "StockRender",
+  "description": "Studio render kode HTML/CSS/JS menjadi video footage MP4 (1080p/4K) siap unggah ke Adobe Stock Contributor dengan pratinjau langsung, cek kepatuhan, preset, dan ekspor CSV metadata.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

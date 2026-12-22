@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">StockRender</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_presets">Preset</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="action_pick_video">Pilih Video Footage</string>
+    <string name="action_change_video">Ganti Klip</string>
+    <string name="action_render">Render Footage</string>
+    <string name="action_cancel_render">Batalkan Render</string>
+    <string name="action_export_csv">Ekspor CSV</string>
+    <string name="action_share">Bagikan</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_apply">Terapkan</string>
+    <string name="action_play">Putar</string>
+    <string name="action_close">Tutup</string>
+</resources>
