@@ -51,10 +51,13 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -77,6 +80,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import com.example.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -127,6 +134,7 @@ fun StudioScreen(
     val rootView = LocalView.current.rootView as? ViewGroup
     var showFullscreenEditor by remember { mutableStateOf(false) }
     var checksExpanded by remember { mutableStateOf(false) }
+    var showLanguageMenu by remember { mutableStateOf(false) }
 
     // Dedicated render WebView placed BEHIND the opaque Compose UI (index 0 of rootView)
     // so it stays within window bounds (avoiding Chromium tile culling / blackscreen)
@@ -207,7 +215,7 @@ fun StudioScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Render kode HTML/CSS/JS menjadi footage MP4 siap Adobe Stock",
+                                text = stringResource(R.string.studio_tagline),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -240,7 +248,7 @@ fun StudioScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Template Footage",
+                                text = stringResource(R.string.studio_templates),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -356,7 +364,7 @@ fun StudioScreen(
                 // HTML Code Editor Card
                 item {
                     StudioSectionCard(
-                        title = "Kode HTML / CSS / JS",
+                        title = stringResource(R.string.studio_html_editor),
                         icon = Icons.Rounded.Code,
                         trailing = {
                             SpecPill("$lineCount baris")
@@ -371,7 +379,7 @@ fun StudioScreen(
                         ) {
                             EditorToolbarButton(
                                 icon = Icons.Rounded.ContentPaste,
-                                label = "Tempel",
+                                label = stringResource(R.string.action_paste),
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
@@ -384,7 +392,7 @@ fun StudioScreen(
                             )
                             EditorToolbarButton(
                                 icon = Icons.Rounded.UploadFile,
-                                label = "Impor .html",
+                                label = stringResource(R.string.action_import_html),
                                 onClick = {
                                     htmlImporter.launch(arrayOf("text/html", "text/plain"))
                                 },
@@ -392,13 +400,13 @@ fun StudioScreen(
                             )
                             EditorToolbarButton(
                                 icon = Icons.Rounded.Fullscreen,
-                                label = "Layar Penuh",
+                                label = stringResource(R.string.action_fullscreen),
                                 onClick = { showFullscreenEditor = true },
                                 tag = "fullscreen_editor_button"
                             )
                             EditorToolbarButton(
                                 icon = Icons.Rounded.DeleteOutline,
-                                label = "Kosongkan",
+                                label = stringResource(R.string.action_clear),
                                 onClick = { viewModel.clearHtmlCode() },
                                 tag = "clear_html_button"
                             )
@@ -435,7 +443,7 @@ fun StudioScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Berjalan di sandbox offline agar aman. Gunakan Canvas, SVG, CSS @keyframes, atau JS inline tanpa link CDN.",
+                            text = stringResource(R.string.studio_offline_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -446,7 +454,7 @@ fun StudioScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Preset Ekspor",
+                            text = stringResource(R.string.studio_export_presets),
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
