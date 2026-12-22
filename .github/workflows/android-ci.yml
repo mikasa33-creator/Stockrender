@@ -131,22 +131,87 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Determine release tag
+      - name: Validate version and determine release tag
         id: meta
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
+        shell: bash
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          elif [ -n "${INPUT_TAG}" ]; then
-            TAG="${INPUT_TAG}"
-          else
-            VER="$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | grep -oE '[0-9][^"]*')"
-            TAG="v${VER:-0.1.0}"
+          set -euo pipefail
+
+          GRADLE_FILE="app/build.gradle.kts"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$GRADLE_FILE" | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$GRADLE_FILE" | head -n 1)"
+
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::versionName harus memakai format MAJOR.MINOR.PATCH (contoh 0.1.2)."
+            exit 1
           fi
+          if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::versionCode tidak ditemukan atau tidak valid di $GRADLE_FILE."
+            exit 1
+          fi
+
+          EXPECTED_TAG="v$VERSION_NAME"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "$TAG" != "$EXPECTED_TAG" ]]; then
+              echo "::error::Tag $TAG tidak cocok dengan versionName $VERSION_NAME. Gunakan $EXPECTED_TAG."
+              exit 1
+            fi
+          else
+            TAG="$EXPECTED_TAG"
+            if [[ -n "${INPUT_TAG:-}" && "$INPUT_TAG" != "$EXPECTED_TAG" ]]; then
+              echo "::error::release_tag harus sama dengan $EXPECTED_TAG (berdasarkan versionName di Gradle)."
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "::error::Tag $TAG sudah pernah digunakan. Naikkan versionName dan versionCode sebelum membuat release baru."
+              exit 1
+            fi
+          fi
+
+          # Compare against the newest previous semantic-version tag, excluding
+          # the current tag when this workflow was started by pushing a tag.
+          PREVIOUS_TAG=""
+          while IFS= read -r candidate; do
+            [[ -z "$candidate" || "$candidate" == "$TAG" ]] && continue
+            if [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              PREVIOUS_TAG="$candidate"
+            fi
+          done < <(git tag --list 'v*' --sort=version:refname)
+
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            PREVIOUS_GRADLE="$(git show "$PREVIOUS_TAG:$GRADLE_FILE" 2>/dev/null || true)"
+            if [[ -z "$PREVIOUS_GRADLE" ]]; then
+              echo "::error::Tidak dapat membaca $GRADLE_FILE dari tag sebelumnya $PREVIOUS_TAG."
+              exit 1
+            fi
+            PREVIOUS_NAME="$(printf '%s\n' "$PREVIOUS_GRADLE" | sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+            PREVIOUS_CODE="$(printf '%s\n' "$PREVIOUS_GRADLE" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -n 1)"
+
+            if [[ -z "$PREVIOUS_NAME" || -z "$PREVIOUS_CODE" ]]; then
+              echo "::error::Versi sebelumnya di $PREVIOUS_TAG tidak dapat diverifikasi."
+              exit 1
+            fi
+            if [[ "$(printf '%s\n%s\n' "$PREVIOUS_NAME" "$VERSION_NAME" | sort -V | tail -n 1)" != "$VERSION_NAME" || "$VERSION_NAME" == "$PREVIOUS_NAME" ]]; then
+              echo "::error::versionName $VERSION_NAME harus lebih tinggi dari $PREVIOUS_NAME ($PREVIOUS_TAG)."
+              exit 1
+            fi
+            if (( VERSION_CODE <= PREVIOUS_CODE )); then
+              echo "::error::versionCode $VERSION_CODE harus lebih tinggi dari $PREVIOUS_CODE ($PREVIOUS_TAG)."
+              exit 1
+            fi
+          fi
+
+          echo "Validated app version: $VERSION_NAME (versionCode $VERSION_CODE)"
           echo "Using release tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Download Debug APK Artifact
         uses: actions/download-artifact@v4
