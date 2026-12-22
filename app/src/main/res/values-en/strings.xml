@@ -27,6 +27,9 @@
     <string name="presets_tips">HTML Tips for Adobe Stock</string>
     <string name="action_create_preset">Create Preset</string>
     <string name="history_title">Render History</string>
+    <string name="history_empty">No Render History Yet</string>
+    <string name="ai_generator_title">AI Animation Generator</string>
+    <string name="ai_technical_style">Technical Style</string>
     <string name="history_export_csv">Export CSV</string>
     <string name="action_pick_video">Choose Video Footage</string>
     <string name="action_change_video">Change Clip</string>
