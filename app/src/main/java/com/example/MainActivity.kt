@@ -1,7 +1,7 @@
 package com.example
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -115,7 +115,7 @@ private val NAV_DESTINATIONS = listOf(
     )
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
@@ -298,7 +298,6 @@ private fun StockRenderApp(
     }
 }
 
-@Composable
 @Composable
 private fun navLabel(tab: AppTab): String = when (tab) {
     AppTab.STUDIO -> stringResource(R.string.nav_studio)
