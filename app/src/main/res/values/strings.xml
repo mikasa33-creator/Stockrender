@@ -30,6 +30,13 @@
     <string name="history_empty">Belum Ada Hasil Render</string>
     <string name="ai_generator_title">Generator Animasi AI</string>
     <string name="ai_technical_style">Gaya Teknis</string>
+    <string name="ai_generator_intro">Jelaskan konsep footage yang ingin dibuat. Gemini AI akan menyusun kode HTML/CSS/Canvas siap render MP4 beserta metadata Adobe Stock.</string>
+    <string name="ai_prompt_label">Deskripsikan ide animasi footage</string>
+    <string name="ai_generate">Buat dengan Gemini AI</string>
+    <string name="ai_generating">Gemini sedang merancang kode...</string>
+    <string name="ai_save_collection">Simpan Koleksi</string>
+    <string name="ai_use_studio">Pakai di Studio</string>
+    <string name="history_empty_hint">Video footage yang selesai dirender akan muncul di sini lengkap dengan ekspor CSV metadata Adobe Stock.</string>
     <string name="history_export_csv">Ekspor CSV</string>
     <string name="action_pick_video">Pilih Video Footage</string>
     <string name="action_change_video">Ganti Klip</string>
