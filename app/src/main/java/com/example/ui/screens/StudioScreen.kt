@@ -128,18 +128,28 @@ fun StudioScreen(
     var showFullscreenEditor by remember { mutableStateOf(false) }
     var checksExpanded by remember { mutableStateOf(false) }
 
-    // Hidden attached off-screen WebView dedicated to deterministic frame-by-frame rendering
+    // Dedicated render WebView placed BEHIND the opaque Compose UI (index 0 of rootView)
+    // so it stays within window bounds (avoiding Chromium tile culling / blackscreen)
+    // while remaining completely invisible and non-interactive to the user.
     val renderWebView = remember(context) {
         WebView(context).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
-            alpha = 0.01f
-            translationX = -10_000f
+            setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+            setWillNotDraw(false)
+            alpha = 1f
+            translationX = 0f
+            translationY = 0f
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+            isEnabled = false
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             layoutParams = FrameLayout.LayoutParams(1280, 720)
         }
     }
     DisposableEffect(rootView, renderWebView) {
         if (rootView != null && renderWebView.parent == null) {
-            runCatching { rootView.addView(renderWebView) }
+            runCatching { rootView.addView(renderWebView, 0) }
         }
         onDispose {
             runCatching {

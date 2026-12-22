@@ -130,12 +130,31 @@ object HtmlSandbox {
                 _rafQueue = _rafQueue.filter(function(item) { return item.id !== id; });
               };
               window.__srReady = false;
-              window.__srStep = function(timeMs) {
+              window.__srDidResize = false;
+              window.__srLastError = null;
+              window.__srEnsureResize = function(force) {
+                var needsResize = !!force || !window.__srDidResize;
+                if (!needsResize && document.querySelectorAll) {
+                  var canvases = document.querySelectorAll('canvas');
+                  for (var c = 0; c < canvases.length; c++) {
+                    if (canvases[c].width === 0 || canvases[c].height === 0) {
+                      needsResize = true;
+                      break;
+                    }
+                  }
+                }
+                if (needsResize) {
+                  window.__srDidResize = true;
+                  try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+                }
+              };
+              window.__srStep = function(timeMs, forceResize) {
                 _virtualTime = timeMs;
+                window.__srEnsureResize(forceResize || timeMs === 0);
                 var pending = _rafQueue.slice();
                 _rafQueue = [];
                 for (var i = 0; i < pending.length; i++) {
-                  try { pending[i].cb(_virtualTime); } catch (e) {}
+                  try { pending[i].cb(_virtualTime); } catch (e) { window.__srLastError = String(e); }
                 }
                 if (document.getAnimations) {
                   try {

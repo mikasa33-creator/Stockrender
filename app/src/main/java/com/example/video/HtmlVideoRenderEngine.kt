@@ -129,10 +129,28 @@ class HtmlVideoRenderEngine(
                     Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                 }
 
-                // Prepare sandboxed WebView with deterministic frame clock
+                // Prepare sandboxed WebView with deterministic frame clock.
+                // Software layer is critical so hostWebView.draw(captureCanvas) actually rasterizes
+                // 2D <canvas>, SVG, and CSS @keyframes instead of producing a blackscreen on Mali/Helio G99.
+                val lowerHtml = rawHtml.lowercase()
+                val usesWebGl = lowerHtml.contains("webgl") ||
+                    lowerHtml.contains("three.min") ||
+                    lowerHtml.contains("three.js")
+                hostWebView.setLayerType(
+                    if (usesWebGl) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+                    null
+                )
+                hostWebView.setWillNotDraw(false)
+                hostWebView.alpha = 1f
+                hostWebView.translationX = 0f
+                hostWebView.translationY = 0f
+                hostWebView.scrollTo(0, 0)
+                hostWebView.setInitialScale(100)
+                hostWebView.onResume()
+
                 HtmlSandbox.applySandboxSettings(hostWebView)
-                val wrappedHtml = HtmlSandbox.wrapHtml(rawHtml, deterministicClock = true)
                 layoutWebViewExact(hostWebView, captureW, captureH)
+                val wrappedHtml = HtmlSandbox.wrapHtml(rawHtml, deterministicClock = true)
 
                 val pageLoaded = withTimeoutOrNull(8_000L) {
                     loadHtmlAndAwait(hostWebView, wrappedHtml)
@@ -140,8 +158,12 @@ class HtmlVideoRenderEngine(
                 if (!pageLoaded) {
                     throw IllegalStateException("Halaman HTML gagal dimuat dalam batas waktu.")
                 }
-                // Warm up initial script execution
-                delay(if (config.lowCpuMode) 160 else 120)
+                // Re-apply exact bounds after load and allow initial JS/layout/compositor commit
+                layoutWebViewExact(hostWebView, captureW, captureH)
+                delay(if (config.lowCpuMode) 220 else 160)
+                withTimeoutOrNull(1_500L) { evaluateStep(hostWebView, 0.0, forceResize = true) }
+                hostWebView.invalidate()
+                withTimeoutOrNull(250L) { awaitVisualState(hostWebView, 1L) }
 
                 // Prepare MediaCodec & MediaMuxer
                 val exportCacheDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
@@ -207,11 +229,12 @@ class HtmlVideoRenderEngine(
                 val frameIntervalUs = 1_000_000L / targetFps.toLong()
 
                 fun drainOutput(endOfStream: Boolean) {
+                    var eosRetries = 0
                     while (true) {
                         val outIndex = mediaCodec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                         when {
                             outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                                if (!endOfStream) break
+                                if (!endOfStream || ++eosRetries >= 120) break
                             }
                             outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                                 if (muxerStarted) {
@@ -243,14 +266,33 @@ class HtmlVideoRenderEngine(
                     if (!isActive) throw CancellationException()
 
                     val virtualTimeMs = frameIdx * frameIntervalMs
-                    // Step deterministic JS/CSS clock on Main thread
+                    // Step deterministic JS/CSS clock & wait for WebView paint commit before draw()
                     withTimeoutOrNull(1_500L) {
-                        evaluateStep(hostWebView, virtualTimeMs)
+                        evaluateStep(hostWebView, virtualTimeMs, forceResize = (frameIdx == 0))
+                    }
+                    hostWebView.invalidate()
+                    withTimeoutOrNull(if (frameIdx == 0) 220L else 80L) {
+                        awaitVisualState(hostWebView, frameIdx.toLong() + 10L)
                     }
 
                     // Draw current WebView frame onto ARGB bitmap on Main thread
                     captureCanvas.drawColor(Color.BLACK)
                     hostWebView.draw(captureCanvas)
+
+                    // Recovery pass if frame 0 is still pure black (first-frame software raster warm-up)
+                    if (frameIdx == 0 && isBitmapLikelyAllBlack(captureBitmap)) {
+                        layoutWebViewExact(hostWebView, captureW, captureH)
+                        withTimeoutOrNull(1_500L) {
+                            evaluateStep(hostWebView, virtualTimeMs, forceResize = true)
+                        }
+                        hostWebView.invalidate()
+                        delay(160L)
+                        withTimeoutOrNull(300L) {
+                            awaitVisualState(hostWebView, 9_999L)
+                        }
+                        captureCanvas.drawColor(Color.BLACK)
+                        hostWebView.draw(captureCanvas)
+                    }
 
                     // Encode pixels on background thread
                     val ptsUs = frameIdx * frameIntervalUs
@@ -420,11 +462,53 @@ class HtmlVideoRenderEngine(
     }
 
     private fun layoutWebViewExact(webView: WebView, width: Int, height: Int) {
+        val lp = webView.layoutParams
+        if (lp != null && (lp.width != width || lp.height != height)) {
+            lp.width = width
+            lp.height = height
+            webView.layoutParams = lp
+        }
         val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
         val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
         webView.measure(wSpec, hSpec)
         webView.layout(0, 0, width, height)
     }
+
+    private fun isBitmapLikelyAllBlack(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return true
+        val cols = 8
+        val rows = 8
+        for (ry in 0 until rows) {
+            val y = ((ry + 0.5f) * h / rows).toInt().coerceIn(0, h - 1)
+            for (rx in 0 until cols) {
+                val x = ((rx + 0.5f) * w / cols).toInt().coerceIn(0, w - 1)
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r > 3 || g > 3 || b > 3) return false
+            }
+        }
+        return true
+    }
+
+    private suspend fun awaitVisualState(webView: WebView, requestId: Long): Unit =
+        suspendCancellableCoroutine { cont ->
+            try {
+                webView.postVisualStateCallback(
+                    requestId,
+                    object : WebView.VisualStateCallback() {
+                        override fun onComplete(id: Long) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                )
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
 
     private suspend fun loadHtmlAndAwait(webView: WebView, wrappedHtml: String): Boolean =
         suspendCancellableCoroutine { cont ->
@@ -442,9 +526,13 @@ class HtmlVideoRenderEngine(
             )
         }
 
-    private suspend fun evaluateStep(webView: WebView, timeMs: Double): Unit =
+    private suspend fun evaluateStep(
+        webView: WebView,
+        timeMs: Double,
+        forceResize: Boolean = false
+    ): Unit =
         suspendCancellableCoroutine { cont ->
-            val script = "if (window.__srStep) { window.__srStep($timeMs); }"
+            val script = "if (window.__srStep) { window.__srStep($timeMs, $forceResize); }"
             webView.evaluateJavascript(script) {
                 if (cont.isActive) cont.resume(Unit)
             }
@@ -707,7 +795,10 @@ class HtmlVideoRenderEngine(
     }
 
     private fun fillNv12BufferBT709(buf: java.nio.ByteBuffer, argb: IntArray, width: Int, height: Int) {
-        val uvStart = width * height
+        val ySize = width * height
+        val yRow = ByteArray(width)
+        val uvRow = ByteArray(width)
+        buf.position(0)
         for (y in 0 until height) {
             val rowOffset = y * width
             for (x in 0 until width) {
@@ -716,18 +807,33 @@ class HtmlVideoRenderEngine(
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val lum = (((47 * r + 157 * g + 16 * b) + 128) shr 8) + 16
-                buf.put(rowOffset + x, lum.coerceIn(16, 235).toByte())
-                if ((y and 1) == 0 && (x and 1) == 0) {
-                    val uVal = (((-26 * r - 87 * g + 112 * b) + 128) shr 8) + 128
-                    val vVal = (((112 * r - 102 * g - 10 * b) + 128) shr 8) + 128
-                    val uvIdx = uvStart + (y shr 1) * width + x
-                    buf.put(uvIdx, uVal.coerceIn(16, 240).toByte())
-                    buf.put(uvIdx + 1, vVal.coerceIn(16, 240).toByte())
-                }
+                yRow[x] = lum.coerceIn(16, 235).toByte()
             }
+            buf.put(yRow, 0, width)
+        }
+        buf.position(ySize)
+        var y = 0
+        while (y < height) {
+            val rowOffset = y * width
+            var x = 0
+            while (x < width) {
+                val c = argb[rowOffset + x]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val uVal = (((-26 * r - 87 * g + 112 * b) + 128) shr 8) + 128
+                val vVal = (((112 * r - 102 * g - 10 * b) + 128) shr 8) + 128
+                uvRow[x] = uVal.coerceIn(16, 240).toByte()
+                if (x + 1 < width) {
+                    uvRow[x + 1] = vVal.coerceIn(16, 240).toByte()
+                }
+                x += 2
+            }
+            buf.put(uvRow, 0, width)
+            y += 2
         }
         buf.position(0)
-        buf.limit(uvStart + uvStart / 2)
+        buf.limit(ySize + ySize / 2)
     }
 
     private fun saveToMediaStore(
