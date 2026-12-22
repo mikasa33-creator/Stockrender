@@ -58,7 +58,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -222,7 +221,37 @@ fun StudioScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        SpecPill("HTML → MP4", accent = true)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SpecPill("HTML → MP4", accent = true)
+                            Box {
+                                IconButton(onClick = { showLanguageMenu = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = stringResource(R.string.language),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showLanguageMenu,
+                                    onDismissRequest = { showLanguageMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.language_indonesian)) },
+                                        onClick = {
+                                            showLanguageMenu = false
+                                            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags("id"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.language_english)) },
+                                        onClick = {
+                                            showLanguageMenu = false
+                                            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags("en"))
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
