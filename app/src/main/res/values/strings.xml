@@ -27,6 +27,9 @@
     <string name="presets_tips">Tips Kode HTML untuk Adobe Stock</string>
     <string name="action_create_preset">Buat Preset</string>
     <string name="history_title">Riwayat Render</string>
+    <string name="history_empty">Belum Ada Hasil Render</string>
+    <string name="ai_generator_title">Generator Animasi AI</string>
+    <string name="ai_technical_style">Gaya Teknis</string>
     <string name="history_export_csv">Ekspor CSV</string>
     <string name="action_pick_video">Pilih Video Footage</string>
     <string name="action_change_video">Ganti Klip</string>
