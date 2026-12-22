@@ -1,82 +1,137 @@
 # StockRender
 
-**StockRender** adalah aplikasi Android berbasis Kotlin & Jetpack Compose untuk merender kode animasi **HTML/CSS/JS** menjadi video footage **MP4** (`1080p` / `4K UHD`) yang siap diunggah ke **Adobe Stock Contributor**.
+**StockRender** is an Android application built with Kotlin and Jetpack Compose for turning **HTML/CSS/JS animations** into production-ready **MP4 footage** (1080p / 4K UHD) for **Adobe Stock Contributors**.
 
-Aplikasi ini dilengkapi pratinjau langsung, mesin render frame-by-frame yang akurat, pengecekan kepatuhan Adobe Stock, generator preset animasi berbasis **Gemini AI**, manajemen preset lokal, serta ekspor metadata **CSV** untuk unggahan batch.
+It includes a live preview, a frame-accurate rendering engine, Adobe Stock compliance checks, a **Gemini AI** animation preset generator, local preset management, and CSV metadata export for batch uploads.
 
-## Fitur Utama
+## Key Features
 
-- **Studio HTML-ke-MP4**: Masukkan kode HTML/CSS/JS (termasuk animasi `<canvas>` dan CSS keyframes) lalu render langsung menjadi file video MP4 tanpa rekaman kamera.
-- **Mesin Render Frame-Akurat**: Menggunakan `WebView` offline terisolasi dengan jam virtual deterministik (`window.__srStep(timeMs)`), konversi warna BT.709 `YUV420`, `MediaCodec`, dan `MediaMuxer`. Mendukung fallback otomatis resolusi (`4K` → `1080p` → `720p`) dan codec (`HEVC` → `H.264`) sesuai kemampuan perangkat.
-- **Generator Animasi AI (Gemini AI)**: Buat ide dan kode preset animasi HTML/CSS/JS kreatif melalui **Firebase AI Logic** langsung dari tab **Studio** maupun **Preset**, lengkap dengan pilihan gaya visual, pratinjau langsung, dan opsi simpan ke koleksi lokal.
-- **5 Template Bawaan Bebas Hak Cipta**: Tersedia template animasi siap pakai seperti *Gelombang Emas* dan template abstrak/teknologi lainnya untuk langsung dimodifikasi atau dirender.
-- **Cek Kepatuhan Adobe Stock**: Validasi otomatis terhadap keberadaan animasi, URL eksternal (diblokir di sandbox offline), durasi (5–60 detik), resolusi minimal `1080p`, bitrate, audio senyap, dan batas ukuran file (`≤ 3.9 GB`).
-- **Riwayat & Ekspor CSV Metadata**: Putar ulang video hasil render dengan ExoPlayer, kelola judul, 21 kategori resmi Adobe Stock, kata kunci (5–49 keyword), dan status rilis, lalu bagikan atau ekspor ke format `CSV` (`Filename,Title,Keywords,Category,Releases`).
-- **Penyimpanan Lokal Aman**: File video disimpan ke folder `Movies/StockRender/` melalui `MediaStore`, berbagi file menggunakan `FileProvider`, tanpa meminta izin penyimpanan luas.
-- **UI Responsif**: Mendukung layar ponsel (`NavigationBar`) dan tablet/foldable (`NavigationRail`) dengan tema gelap bergaya studio.
+- **HTML-to-MP4 Studio** — Write or import HTML/CSS/JS (including `<canvas>` and CSS keyframe animations) and render directly to MP4 without screen or camera recording.
+- **Frame-Accurate Rendering Engine** — Uses an isolated offline WebView sandbox with a deterministic virtual clock (`window.__srStep(timeMs)`), BT.709 YUV420 color conversion, `MediaCodec`, and `MediaMuxer`. Automatically falls back across resolutions (4K → 1080p → 720p) and codecs (HEVC → H.264) based on device capabilities.
+- **Gemini AI Animation Generator** — Generate creative HTML/CSS/JS animation concepts and presets through **Firebase AI Logic**, accessible from Studio and Presets. Includes visual style options, live preview, and local collection saving.
+- **5 Built-in Royalty-Free Templates** — Start with ready-to-use animation templates, including *Golden Waves* and other abstract and technology-themed visuals.
+- **Adobe Stock Compliance Checks** — Automatically checks animation presence, external URLs (blocked by the offline sandbox), duration (5–60 seconds), minimum 1080p resolution, bitrate, silent audio, and file size limit (≤ 3.9 GB).
+- **Render History & CSV Metadata Export** — Replay rendered videos with ExoPlayer and manage titles, the 21 official Adobe Stock categories, keywords (5–49), and release status. Share videos or export metadata as `CSV` (`Filename,Title,Keywords,Category,Releases`).
+- **Safe Local Storage** — Saves videos to `Movies/StockRender/` through `MediaStore` and shares files using `FileProvider`, without requesting broad storage permissions.
+- **Responsive UI** — Supports phones with a bottom navigation bar and tablets/foldables with a navigation rail, using a dark studio-inspired theme.
 
-## Keamanan Sandbox HTML
+## HTML Sandbox Security
 
-Kode HTML buatan pengguna maupun hasil AI dijalankan secara offline melalui `HtmlSandbox` dengan pembatasan ketat:
-- Koneksi jaringan eksternal diblokir (`blockNetworkLoads = true`).
-- Akses file lokal, content provider, DOM storage, database, dan popup dinonaktifkan.
-- Dialog JavaScript dan navigasi URL eksternal diblokir.
+User-created HTML and AI-generated code run offline through `HtmlSandbox` with strict restrictions:
 
-## Teknologi
+- External network access is blocked (`blockNetworkLoads = true`).
+- Local file access, content providers, DOM storage, databases, and popups are disabled.
+- JavaScript dialogs and external URL navigation are blocked.
 
-- **Bahasa**: Kotlin
-- **UI**: Jetpack Compose & Material 3 (Edge-to-Edge)
-- **Arsitektur**: MVVM dengan `ViewModel`, Coroutines, & `StateFlow`
-- **Database Lokal**: Room (KSP) untuk preset render, koleksi animasi AI tersimpan, dan riwayat render
-- **Video & Media**: `MediaCodec`, `MediaMuxer`, `MediaMetadataRetriever`, dan AndroidX Media3 (`ExoPlayer`, `Transformer`)
-- **AI**: Firebase AI Logic & Firebase App Check (reCAPTCHA Enterprise untuk rilis / Debug Provider untuk debug)
+## Technology Stack
 
-## Struktur Proyek
+- **Language:** Kotlin
+- **UI:** Jetpack Compose & Material 3 (edge-to-edge)
+- **Architecture:** MVVM with ViewModel, Coroutines, and StateFlow
+- **Local Database:** Room (KSP) for render presets, saved AI animation collections, and render history
+- **Video & Media:** `MediaCodec`, `MediaMuxer`, `MediaMetadataRetriever`, and AndroidX Media3 (`ExoPlayer`, `Transformer`)
+- **AI:** Firebase AI Logic and Firebase App Check (reCAPTCHA Enterprise for release builds / Debug Provider for debug builds)
+
+## Project Structure
 
 ```text
 app/src/main/java/com/example/
-├── MainActivity.kt              # Titik masuk, navigasi adaptif, dan dialog utama
-├── AppCheckHelper.kt            # Konfigurasi Firebase App Check (debug/release)
+├── MainActivity.kt              # Entry point, adaptive navigation, and main dialogs
+├── AppCheckHelper.kt            # Firebase App Check configuration (debug/release)
 ├── data/
-│   ├── ai/                      # Integrasi Firebase AI Logic untuk generator preset
-│   ├── local/                   # Room Database, Entity, dan DAO
-│   ├── model/                   # Model konfigurasi render & template HTML bawaan
-│   └── repository/              # Repository akses data lokal
+│   ├── ai/                      # Firebase AI Logic integration for preset generation
+│   ├── local/                   # Room Database, entities, and DAOs
+│   ├── model/                   # Render configuration models and built-in HTML templates
+│   └── repository/              # Local data access repositories
 ├── domain/
-│   └── AdobeStockCompliance.kt  # Aturan validasi, estimasi ukuran, & ekspor CSV
+│   └── AdobeStockCompliance.kt  # Validation rules, file-size estimation, and CSV export
 ├── ui/
-│   ├── components/              # Komponen Studio, monitor HTML, dialog render, sheet AI
-│   ├── screens/                 # Layar Studio, Preset, dan Riwayat
-│   ├── theme/                   # Skema warna obsidian studio, tipografi, & tema M3
-│   └── viewmodel/               # State management utama aplikasi
+│   ├── components/              # Studio components, HTML monitor, render dialog, AI sheet
+│   ├── screens/                 # Studio, Presets, Upscale, and History screens
+│   ├── theme/                   # Studio color scheme, typography, and Material 3 theme
+│   └── viewmodel/               # Main application state management
 └── video/
-    ├── HtmlSandbox.kt           # Konfigurasi sandbox offline & injeksi jam virtual
-    ├── HtmlVideoRenderEngine.kt # Engine encoding HTML → YUV420 → MP4
-    ├── ShareHelper.kt           # Berbagi file MP4 & CSV melalui FileProvider
-    └── VideoInspector.kt        # Ekstraksi & cache thumbnail video riwayat
+    ├── HtmlSandbox.kt           # Offline sandbox configuration and virtual clock injection
+    ├── HtmlVideoRenderEngine.kt # HTML → YUV420 → MP4 encoding engine
+    ├── ShareHelper.kt           # MP4 and CSV sharing through FileProvider
+    └── VideoInspector.kt        # Video metadata extraction and history thumbnails
 ```
 
-## Menjalankan Proyek Secara Lokal
+## Getting Started
 
-### Prasyarat
-- Android Studio terbaru
-- JDK 11 atau lebih baru
-- Perangkat / emulator Android dengan **API 24+** (`minSdk = 24`, `targetSdk = 37`)
+### Requirements
 
-### Langkah Setup
-1. **Clone repositori ini** dan buka di Android Studio.
-2. **Konfigurasi Firebase (untuk fitur Gemini AI)**:
-   - Pastikan file `app/google-services.json` sesuai dengan proyek Firebase Anda (package name `com.aistudio.stockrender.vxkmpq`).
-   - Aktifkan **Firebase AI Logic** dan **Firebase App Check** di Firebase Console, lalu sesuaikan `recaptcha_site_key` pada konfigurasi resource build rilis Anda.
-3. **Build & Run**:
+- Latest Android Studio
+- JDK 11 or newer
+- Android device or emulator with **API 24+** (`minSdk = 24`, `targetSdk = 37`)
+
+### Setup
+
+1. **Clone this repository** and open the project in Android Studio.
+2. **Configure Firebase (for Gemini AI features):**
+   - Make sure `app/google-services.json` belongs to your Firebase project (package name: `com.aistudio.stockrender.vxkmpq`).
+   - Enable **Firebase AI Logic** and **Firebase App Check** in the Firebase Console, then configure `recaptcha_site_key` in your release build resources.
+3. **Build and run:**
+
    ```bash
    ./gradlew assembleDebug
    ```
-   atau jalankan langsung dari tombol **Run** di Android Studio.
 
-> **Catatan**: Fitur inti render HTML-ke-MP4, template bawaan, preset, riwayat, dan ekspor CSV berjalan sepenuhnya secara offline tanpa memerlukan koneksi internet atau API key.
+   You can also launch the app directly using the **Run** button in Android Studio.
 
-## Lisensi & Catatan
+> **Note:** Core HTML-to-MP4 rendering, built-in templates, presets, history, and CSV export work fully offline and do not require an internet connection or API key.
 
-- Pastikan setiap kode animasi HTML/CSS/JS yang Anda buat dan unggah mematuhi kebijakan kontributor Adobe Stock.
-- Jangan mengunggah keystore privat, kredensial, atau file `.env` ke repositori publik.
+## Language Support
+
+English is the default application language. Bahasa Indonesia is also available from the language selector in the Studio screen.
+
+## License & Notes
+
+- Make sure all HTML/CSS/JS animations you create and submit comply with Adobe Stock Contributor policies.
+- Never commit private signing keys, credentials, or `.env` files to a public repository.
+
+---
+
+# Dokumentasi Bahasa Indonesia
+
+**StockRender** adalah aplikasi Android berbasis Kotlin dan Jetpack Compose untuk mengubah animasi **HTML/CSS/JS** menjadi footage **MP4** (1080p / 4K UHD) yang siap digunakan untuk **Adobe Stock Contributor**.
+
+## Fitur Utama
+
+- **Studio HTML-ke-MP4:** Tulis atau impor kode HTML/CSS/JS, termasuk animasi Canvas dan CSS keyframes, lalu render langsung menjadi MP4 tanpa rekaman layar atau kamera.
+- **Mesin Render Frame-Akurat:** Menggunakan WebView offline terisolasi, jam virtual deterministik, konversi warna BT.709 YUV420, MediaCodec, dan MediaMuxer. Resolusi dan codec dapat turun otomatis sesuai kemampuan perangkat.
+- **Generator Animasi Gemini AI:** Membuat konsep dan preset animasi HTML/CSS/JS melalui Firebase AI Logic, dengan pilihan gaya visual, pratinjau, dan penyimpanan koleksi lokal.
+- **5 Template Bawaan Bebas Royalti:** Termasuk Gelombang Emas dan beberapa visual abstrak serta teknologi.
+- **Pemeriksaan Adobe Stock:** Memeriksa animasi, URL eksternal, durasi 5–60 detik, resolusi minimal 1080p, bitrate, audio senyap, dan batas ukuran file.
+- **Riwayat dan Ekspor CSV:** Memutar ulang hasil render, mengelola metadata Adobe Stock, serta membagikan video atau mengekspor CSV.
+- **Penyimpanan Lokal:** Video disimpan melalui MediaStore ke folder Movies/StockRender tanpa izin penyimpanan luas.
+- **UI Responsif:** Mendukung ponsel, tablet, dan perangkat foldable dengan tema gelap bergaya studio.
+
+## Keamanan Sandbox HTML
+
+Kode HTML pengguna dan hasil AI dijalankan secara offline melalui HtmlSandbox. Akses jaringan eksternal, file lokal, content provider, DOM storage, database, popup, dialog JavaScript, dan navigasi URL eksternal dibatasi.
+
+## Teknologi
+
+- Kotlin, Jetpack Compose, dan Material 3
+- MVVM, ViewModel, Coroutines, dan StateFlow
+- Room Database
+- MediaCodec, MediaMuxer, MediaMetadataRetriever, dan AndroidX Media3
+- Firebase AI Logic dan Firebase App Check
+
+## Menjalankan Proyek
+
+1. Clone repositori dan buka dengan Android Studio.
+2. Siapkan `app/google-services.json` milik proyek Firebase dengan package name `com.aistudio.stockrender.vxkmpq`.
+3. Aktifkan Firebase AI Logic dan Firebase App Check jika ingin menggunakan fitur Gemini AI.
+4. Jalankan build:
+
+   ```bash
+   ./gradlew assembleDebug
+   ```
+
+Fitur inti render, template, preset, riwayat, dan ekspor CSV dapat berjalan offline tanpa API key.
+
+## Dukungan Bahasa
+
+Bahasa Inggris menjadi bahasa default StockRender. Pengguna dapat memilih Bahasa Indonesia melalui menu bahasa pada layar Studio.
