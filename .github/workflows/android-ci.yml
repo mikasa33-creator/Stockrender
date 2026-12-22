@@ -3,9 +3,16 @@ name: Android CI & APK Build
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag rilis GitHub (contoh: v0.1.0). Kosongkan jika hanya build.'
+        required: false
+        default: 'v0.1.0'
+        type: string
 
 permissions:
   contents: read
@@ -112,3 +119,58 @@ jobs:
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
           retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Determine release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${INPUT_TAG}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download Debug APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: stockrender-debug-apk
+          path: dist
+
+      - name: Rename APK for Release
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          ls -la dist
+          APK="$(find dist -maxdepth 1 -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" "dist/StockRender-${TAG}-debug.apk"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "StockRender ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          make_latest: true
+          body: |
+            ## StockRender ${{ steps.meta.outputs.tag }}
+
+            ### Perubahan Utama
+            - Memperbaiki bug pembacaan dimensi gambar pada fitur **Upscale Gambar (Vulkan/AGSL)** (`decodeBoundedBitmap`), kini mendukung `ImageDecoder` (Android 9+) dengan koreksi rotasi EXIF otomatis dan fallback `BitmapFactory` yang aman.
+            - Optimasi beban CPU untuk perangkat kelas **MediaTek Helio G99** (mode hemat CPU, tile lebih kecil, encoder hardware diprioritaskan).
+            - Rilis perdana dengan fitur HTML/CSS/JS ke MP4, generator preset AI, dan Upscale gambar offline gaya Upscayl.
+
+            > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android.
+          files: |
+            dist/StockRender-${{ steps.meta.outputs.tag }}-debug.apk

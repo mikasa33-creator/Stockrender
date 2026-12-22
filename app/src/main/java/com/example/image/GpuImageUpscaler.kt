@@ -9,7 +9,9 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
 import android.graphics.HardwareRenderer
+import android.graphics.ImageDecoder
 import android.graphics.ImageFormat
 import android.graphics.Paint
 import android.graphics.PixelFormat
@@ -271,13 +273,42 @@ object GpuImageUpscaler {
     fun decodeBoundedBitmap(context: Context, uri: Uri, maxSide: Int = 2560): Result<Bitmap> =
         runCatching {
             val resolver = context.contentResolver
+
+            // Primary path on API 28+: ImageDecoder handles HEIC/HEIF/AVIF, WebP,
+            // and automatic EXIF orientation rotation while allowing bounded decoding.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val decoded = runCatching {
+                    val src = ImageDecoder.createSource(resolver, uri)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.isMutableRequired = false
+                        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                        val maxDim = max(info.size.width, info.size.height)
+                        if (maxDim > maxSide && maxDim > 0) {
+                            val scale = maxSide.toFloat() / maxDim.toFloat()
+                            val targetW = (info.size.width * scale).roundToInt().coerceAtLeast(1)
+                            val targetH = (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                            decoder.setTargetSize(targetW, targetH)
+                        }
+                    }
+                }.getOrNull()
+                if (decoded != null) {
+                    return@runCatching ensureArgb8888Software(decoded)
+                }
+            }
+
+            // Fallback (and API 24–27): BitmapFactory bounds pass.
+            // decodeStream() always returns null when inJustDecodeBounds = true,
+            // so validate openInputStream(uri) separately instead of the return value.
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { stream ->
+            val boundsStream = resolver.openInputStream(uri)
+                ?: error("Tidak dapat membuka file gambar dari galeri.")
+            boundsStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error("Tidak dapat membaca dimensi gambar.")
+            }
 
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-                error("File gambar tidak valid atau rusak.")
+                error("File gambar tidak valid atau format belum didukung.")
             }
 
             var sampleSize = 1
@@ -289,10 +320,32 @@ object GpuImageUpscaler {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            resolver.openInputStream(uri)?.use { stream ->
+            val decodeStream = resolver.openInputStream(uri)
+                ?: error("Tidak dapat membuka ulang file gambar.")
+            val bitmap = decodeStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: error("Gagal memuat gambar dari galeri.")
+
+            ensureArgb8888Software(bitmap)
         }
+
+    private fun ensureArgb8888Software(bitmap: Bitmap): Bitmap {
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        return if (!isHardware && bitmap.config == Bitmap.Config.ARGB_8888) {
+            bitmap
+        } else {
+            val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            if (copy != null) {
+                if (copy != bitmap && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                copy
+            } else {
+                bitmap
+            }
+        }
+    }
 
     fun resolveTargetDimensions(
         srcW: Int,
