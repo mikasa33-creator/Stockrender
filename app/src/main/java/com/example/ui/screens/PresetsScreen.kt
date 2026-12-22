@@ -51,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -108,12 +110,12 @@ fun PresetsScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Preset Mastering",
+                            text = stringResource(R.string.presets_title),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Profil render animasi HTML ke MP4 siap unggah untuk Adobe Stock.",
+                            text = stringResource(R.string.presets_description),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -143,7 +145,7 @@ fun PresetsScreen(
             if (savedTemplates.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Koleksi Animasi AI Tersimpan",
+                        text = stringResource(R.string.presets_ai_saved),
                         style = MaterialTheme.typography.titleMedium,
                         color = TallyAmber
                     )
@@ -236,7 +238,7 @@ fun PresetsScreen(
             item {
                 Spacer(modifier = Modifier.height(6.dp))
                 StudioSectionCard(
-                    title = "Tips Kode HTML untuk Adobe Stock",
+                    title = stringResource(R.string.presets_tips),
                     icon = Icons.Rounded.FactCheck
                 ) {
                     val tips = listOf(
@@ -270,7 +272,7 @@ fun PresetsScreen(
         ExtendedFloatingActionButton(
             onClick = { showCreateDialog = true },
             icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-            text = { Text("Buat Preset") },
+            text = { Text(stringResource(R.string.action_create_preset)) },
             containerColor = TallyAmber,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
