@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag rilis GitHub (contoh: v0.1.0). Kosongkan jika hanya build.'
+        description: 'Tag rilis GitHub (opsional, kosongkan agar otomatis mengikuti versionName di app/build.gradle.kts).'
         required: false
-        default: 'v0.1.0'
+        default: ''
         type: string
 
 permissions:
