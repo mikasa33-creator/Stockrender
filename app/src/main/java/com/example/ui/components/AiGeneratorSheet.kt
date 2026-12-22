@@ -121,7 +121,7 @@ fun AiGeneratorSheet(
             }
 
             Text(
-                text = "Jelaskan konsep footage yang ingin dibuat — Gemini AI akan menyusun kode HTML/CSS/Canvas siap render MP4 beserta metadata Adobe Stock.",
+                text = stringResource(R.string.ai_generator_intro),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -129,7 +129,7 @@ fun AiGeneratorSheet(
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                label = { Text("Deskripsikan ide animasi footage") },
+                label = { Text(stringResource(R.string.ai_prompt_label)) },
                 placeholder = { Text("Misal: Partikel emas abstrak lembut untuk latar presentasi...") },
                 minLines = 2,
                 maxLines = 4,
@@ -215,7 +215,7 @@ fun AiGeneratorSheet(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Gemini sedang merancang kode...", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ai_generating), fontWeight = FontWeight.Bold)
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
@@ -223,7 +223,7 @@ fun AiGeneratorSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Buat dengan Gemini AI", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ai_generate), fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -310,7 +310,7 @@ fun AiGeneratorSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Simpan Koleksi")
+                                    Text(stringResource(R.string.ai_save_collection))
                                 }
                                 Button(
                                     onClick = { onApplyToStudio(result) },
@@ -328,7 +328,7 @@ fun AiGeneratorSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Pakai di Studio")
+                                    Text(stringResource(R.string.ai_use_studio))
                                 }
                             }
                         }
