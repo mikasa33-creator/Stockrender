@@ -250,9 +250,8 @@ jobs:
             ## StockRender ${{ steps.meta.outputs.tag }}
 
             ### Perubahan Utama
-            - **StockRender Pro (Lisensi Tertutup via Gumroad)**: Verifikasi kode lisensi online lewat HTTPS, tersimpan terenkripsi di perangkat (tidak ikut backup), serta dukungan offline grace 14 hari & perlindungan `LICENSE` tertutup.
-            - **Fitur Eksklusif Pro Baru — Color Grading & Vignette Studio**: 4 preset filter sinematik (`Cinema Warm`, `Cyber Cool`, `Luxury Gold`, `Noir Matte`) + Vignette yang aktif langsung di preview & hasil render MP4.
-            - **Pembagian Tier Gratis vs Pro**: Pro membuka **4K UHD**, **60 fps**, bitrate hingga **100 Mbps**, **Upscale 4×** & shader **Detail Tajam / Grafis**, serta **Export CSV Batch**.
+            - **Aktivasi Lisensi Gumroad Aktif (`v0.1.5`)**: `GUMROAD_PRODUCT_ID` publik sudah terpasang sehingga verifikasi kode lisensi **StockRender Pro** langsung aktif out-of-the-box (tetap bisa dioverride lewat GitHub Secret).
+            - **StockRender Pro & Fitur Eksklusif**: **Color Grading & Vignette Studio** (4 filter sinematik live di preview & MP4), **4K UHD**, **60 fps**, bitrate hingga **100 Mbps**, **Upscale 4×** & shader **Detail Tajam / Grafis**, serta **Export CSV Batch**.
             - **Termasuk Perbaikan Sebelumnya**: Kolom API Key AI (Gemini & ChatGPT), Upscale Universal (Vulkan 1.2/1.3 & CPU), fix garis hitam Mali AFBC, dan fix blackscreen render MP4.
 
             > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android.

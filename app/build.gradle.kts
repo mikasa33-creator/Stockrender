@@ -16,10 +16,11 @@ android {
     applicationId = "com.aistudio.stockrender.vxkmpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 5
-    versionName = "0.1.4"
+    versionCode = 6
+    versionName = "0.1.5"
 
-    val gumroadProductId = (System.getenv("GUMROAD_PRODUCT_ID") ?: "").replace("\"", "")
+    val gumroadProductId = (System.getenv("GUMROAD_PRODUCT_ID").takeUnless { it.isNullOrBlank() }
+        ?: "yV33vO9l-qWjzBmqvlBFXg==").replace("\"", "")
     val gumroadCheckoutUrl = (System.getenv("GUMROAD_CHECKOUT_URL") ?: "").replace("\"", "")
     buildConfigField("String", "GUMROAD_PRODUCT_ID", "\"$gumroadProductId\"")
     buildConfigField("String", "GUMROAD_CHECKOUT_URL", "\"$gumroadCheckoutUrl\"")
