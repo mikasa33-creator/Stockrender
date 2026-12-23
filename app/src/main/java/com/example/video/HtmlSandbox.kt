@@ -103,11 +103,17 @@ object HtmlSandbox {
      * frame-by-frame MP4 rendering (steps requestAnimationFrame, performance.now, Date.now,
      * and CSS Web Animations API timestamps deterministically).
      */
-    fun wrapHtml(rawHtml: String, deterministicClock: Boolean): String {
+    fun wrapHtml(
+        rawHtml: String,
+        deterministicClock: Boolean,
+        colorGrade: com.example.data.model.CinemaColorGrade = com.example.data.model.CinemaColorGrade.NONE,
+        vignetteEnabled: Boolean = false
+    ): String {
         val cleanHtml = rawHtml.trim().ifEmpty {
             "<!DOCTYPE html><html><body style='margin:0;background:#090b10;'></body></html>"
         }
         val viewportMeta = """<meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no">"""
+        val gradingCss = buildGradingStyle(colorGrade, vignetteEnabled)
         val clockShim = if (deterministicClock) {
             """
             <script>
@@ -178,7 +184,9 @@ object HtmlSandbox {
             ""
         }
 
-        val headInjection = "$viewportMeta\n$clockShim"
+        val headInjection = listOf(viewportMeta, gradingCss, clockShim)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
         val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(cleanHtml)
         val htmlMatch = Regex("<html[^>]*>", RegexOption.IGNORE_CASE).find(cleanHtml)
         return when {
@@ -189,6 +197,30 @@ object HtmlSandbox {
             else ->
                 """<!DOCTYPE html><html><head><meta charset="UTF-8">$headInjection<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#090b10;}</style></head><body>$cleanHtml</body></html>"""
         }
+    }
+
+    private fun buildGradingStyle(
+        colorGrade: com.example.data.model.CinemaColorGrade,
+        vignetteEnabled: Boolean
+    ): String {
+        if (colorGrade == com.example.data.model.CinemaColorGrade.NONE && !vignetteEnabled) {
+            return ""
+        }
+        val filterRule = if (colorGrade.cssFilter.isNotBlank()) {
+            "html { filter: ${colorGrade.cssFilter}; }"
+        } else ""
+        val bgLayers = buildList {
+            if (vignetteEnabled) {
+                add("radial-gradient(ellipse at center, rgba(0,0,0,0) 48%, rgba(0,0,0,0.56) 100%)")
+            }
+            if (colorGrade.tintRgba.isNotBlank()) {
+                add("linear-gradient(${colorGrade.tintRgba}, ${colorGrade.tintRgba})")
+            }
+        }
+        val overlayRule = if (bgLayers.isNotEmpty()) {
+            """body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:2147483647;background:${bgLayers.joinToString(",")};}"""
+        } else ""
+        return "<style>$filterRule $overlayRule</style>"
     }
 
     /**

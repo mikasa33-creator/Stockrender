@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EnergySavingsLeaf
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,6 +70,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -94,11 +98,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.RenderPresetEntity
 import com.example.data.local.SavedHtmlTemplateEntity
 import com.example.data.model.AspectTarget
+import com.example.data.model.CinemaColorGrade
 import com.example.data.model.ComplianceLevel
 import com.example.data.model.FrameRateOption
 import com.example.data.model.HtmlStockTemplates
 import com.example.data.model.ResolutionTier
 import com.example.data.model.VideoCodec
+import com.example.license.ProLicenseManager
 import com.example.domain.AdobeStockCompliance
 import com.example.ui.components.ComplianceBadge
 import com.example.ui.components.HtmlLiveMonitor
@@ -124,6 +130,7 @@ import kotlin.math.roundToInt
 @Composable
 fun StudioScreen(
     uiState: StudioUiState,
+    isPro: Boolean,
     presets: List<RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
     viewModel: StockRenderViewModel,
@@ -221,8 +228,42 @@ fun StudioScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SpecPill("HTML → MP4", accent = true)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isPro) TallyAmberContainer else StudioSurfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isPro) TallyAmber else TallyAmber.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.openProSheet() }
+                                    .testTag("studio_pro_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WorkspacePremium,
+                                        contentDescription = "StockRender Pro",
+                                        tint = TallyAmber,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (isPro) "PRO" else "UPGRADE",
+                                        style = MonoSpecStyle,
+                                        color = TallyAmber,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             Box {
                                 IconButton(onClick = { showLanguageMenu = true }) {
                                     Icon(
@@ -235,6 +276,20 @@ fun StudioScreen(
                                     expanded = showLanguageMenu,
                                     onDismissRequest = { showLanguageMenu = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPro) "Lisensi Pro (Aktif)" else "Aktivasi StockRender Pro") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.WorkspacePremium,
+                                                contentDescription = null,
+                                                tint = TallyAmber
+                                            )
+                                        },
+                                        onClick = {
+                                            showLanguageMenu = false
+                                            viewModel.openProSheet()
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.language_indonesian)) },
                                         onClick = {
@@ -264,7 +319,9 @@ fun StudioScreen(
                         resolutionBadge = "${targetW}×${targetH}",
                         fpsBadge = uiState.config.frameRate.label,
                         onReload = { viewModel.reloadPreview() },
-                        isPaused = uiState.renderStatus is RenderStatus.Rendering
+                        isPaused = uiState.renderStatus is RenderStatus.Rendering,
+                        colorGrade = uiState.config.colorGrade,
+                        vignetteEnabled = uiState.config.vignetteEnabled
                     )
                 }
 
@@ -581,8 +638,9 @@ fun StudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ResolutionTier.entries.forEach { tier ->
+                                val locked = tier == ResolutionTier.UHD_4K && !isPro
                                 SelectableChipBox(
-                                    label = tier.shortLabel,
+                                    label = if (locked) "${tier.shortLabel} ★" else tier.shortLabel,
                                     selected = uiState.config.resolutionTier == tier,
                                     onClick = { viewModel.setResolutionTier(tier) },
                                     modifier = Modifier
@@ -625,8 +683,9 @@ fun StudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FrameRateOption.entries.forEach { option ->
+                                val locked = option == FrameRateOption.FPS_60 && !isPro
                                 SelectableChipBox(
-                                    label = option.label,
+                                    label = if (locked) "${option.label} ★" else option.label,
                                     selected = uiState.config.frameRate == option,
                                     onClick = { viewModel.setFrameRate(option) },
                                     modifier = Modifier.weight(1f)
@@ -667,7 +726,11 @@ fun StudioScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${uiState.config.bitrateMbps} Mbps",
+                                text = if (isPro) {
+                                    "${uiState.config.bitrateMbps} Mbps"
+                                } else {
+                                    "${uiState.config.bitrateMbps} Mbps (maks ${ProLicenseManager.FREE_MAX_BITRATE_MBPS} Gratis)"
+                                },
                                 style = MonoTimecodeStyle,
                                 color = TallyAmber
                             )
@@ -675,7 +738,7 @@ fun StudioScreen(
                         Slider(
                             value = uiState.config.bitrateMbps.toFloat(),
                             onValueChange = { viewModel.setBitrateMbps(it.roundToInt()) },
-                            valueRange = 10f..100f,
+                            valueRange = 10f..(if (isPro) ProLicenseManager.PRO_MAX_BITRATE_MBPS else ProLicenseManager.FREE_MAX_BITRATE_MBPS).toFloat(),
                             colors = SliderDefaults.colors(
                                 thumbColor = TallyAmber,
                                 activeTrackColor = TallyAmber,
@@ -722,6 +785,95 @@ fun StudioScreen(
                                     checkedTrackColor = TallyAmber
                                 ),
                                 modifier = Modifier.testTag("studio_low_cpu_switch")
+                            )
+                        }
+                    }
+                }
+
+                // Pro Exclusive: Cinema Color Grading & Vignette Studio
+                item {
+                    StudioSectionCard(
+                        title = "Color Grading & Vignette",
+                        icon = Icons.Rounded.ColorLens,
+                        trailing = {
+                            SpecPill(if (isPro) "PRO AKTIF" else "EKSKLUSIF PRO", accent = true)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CinemaColorGrade.entries.forEach { grade ->
+                                val selected = uiState.config.colorGrade == grade
+                                val locked = grade.isPro && !isPro
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.setColorGrade(grade) },
+                                    label = {
+                                        Text(
+                                            text = if (locked) "${grade.label} ★" else grade.label,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    leadingIcon = if (locked) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = "Fitur Pro",
+                                                tint = TallyAmber,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = StudioSurfaceVariant,
+                                        selectedContainerColor = TallyAmberContainer,
+                                        selectedLabelColor = TallyAmber
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = StudioBorder,
+                                        selectedBorderColor = TallyAmber.copy(alpha = 0.7f)
+                                    ),
+                                    modifier = Modifier.testTag("studio_grade_${grade.id}")
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = uiState.config.colorGrade.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isPro) "Cinema Vignette" else "Cinema Vignette ★ PRO",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Bingkai gelap halus di tepi frame, ikut terekam di preview & hasil MP4.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = uiState.config.vignetteEnabled,
+                                onCheckedChange = viewModel::setVignetteEnabled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = TallyAmber
+                                ),
+                                modifier = Modifier.testTag("studio_vignette_switch")
                             )
                         }
                     }

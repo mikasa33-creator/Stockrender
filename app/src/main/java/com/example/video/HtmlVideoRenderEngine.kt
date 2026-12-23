@@ -165,7 +165,12 @@ class HtmlVideoRenderEngine(
 
                 HtmlSandbox.applySandboxSettings(hostWebView)
                 layoutWebViewExact(hostWebView, captureW, captureH)
-                val wrappedHtml = HtmlSandbox.wrapHtml(rawHtml, deterministicClock = true)
+                val wrappedHtml = HtmlSandbox.wrapHtml(
+                    rawHtml = rawHtml,
+                    deterministicClock = true,
+                    colorGrade = config.colorGrade,
+                    vignetteEnabled = config.vignetteEnabled
+                )
 
                 val pageLoaded = withTimeoutOrNull(8_000L) {
                     loadHtmlAndAwait(hostWebView, wrappedHtml)

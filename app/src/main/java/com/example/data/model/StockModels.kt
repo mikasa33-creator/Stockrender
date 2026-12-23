@@ -46,6 +46,56 @@ data class ComplianceReport(
     val warningCount: Int get() = checks.count { it.level == ComplianceLevel.WARNING }
 }
 
+enum class CinemaColorGrade(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val cssFilter: String,
+    val tintRgba: String,
+    val isPro: Boolean
+) {
+    NONE(
+        id = "none",
+        label = "Natural",
+        subtitle = "Warna asli tanpa filter",
+        cssFilter = "",
+        tintRgba = "",
+        isPro = false
+    ),
+    CINEMA_WARM(
+        id = "cinema_warm",
+        label = "Cinema Warm",
+        subtitle = "Tone amber hangat & kontras halus",
+        cssFilter = "contrast(1.06) saturate(1.14) sepia(0.14)",
+        tintRgba = "rgba(255,168,58,0.08)",
+        isPro = true
+    ),
+    CYBER_COOL(
+        id = "cyber_cool",
+        label = "Cyber Cool",
+        subtitle = "Nuansa teal/biru futuristik tajam",
+        cssFilter = "contrast(1.1) saturate(1.2) hue-rotate(-8deg)",
+        tintRgba = "rgba(42,175,255,0.09)",
+        isPro = true
+    ),
+    LUXURY_GOLD(
+        id = "luxury_gold",
+        label = "Luxury Gold",
+        subtitle = "Highlight emas elegan & dalam",
+        cssFilter = "contrast(1.09) brightness(1.02) saturate(1.18) sepia(0.22)",
+        tintRgba = "rgba(245,190,65,0.10)",
+        isPro = true
+    ),
+    NOIR_MATTE(
+        id = "noir_matte",
+        label = "Noir Matte",
+        subtitle = "Monokrom kontras sinematik",
+        cssFilter = "grayscale(1) contrast(1.22) brightness(0.96)",
+        tintRgba = "rgba(18,20,26,0.12)",
+        isPro = true
+    )
+}
+
 data class RenderConfig(
     val presetId: String? = "preset_fhd_30",
     val presetName: String = "FHD 1080p 30fps",
@@ -58,6 +108,8 @@ data class RenderConfig(
     val removeAudio: Boolean = true,
     val toneMapHdrToSdr: Boolean = true,
     val lowCpuMode: Boolean = true,
+    val colorGrade: CinemaColorGrade = CinemaColorGrade.NONE,
+    val vignetteEnabled: Boolean = false,
     val outputFileName: String = "gelombang_emas_1080p_30fps.mp4"
 ) {
     val clipDurationMs: Long

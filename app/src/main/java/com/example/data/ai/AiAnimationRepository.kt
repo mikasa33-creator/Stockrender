@@ -80,6 +80,77 @@ interface AiAnimationRepository {
     suspend fun generatePreset(request: AiPresetRequest): Result<AiGeneratedPreset>
 }
 
+internal val SHARED_AI_SYSTEM_PROMPT = """
+    You are an expert motion graphics designer and creative coder specializing in commercial stock video footage for Adobe Stock Contributor.
+    Generate a complete, visually stunning, self-contained HTML5 document that animates smoothly as a professional stock B-roll background loop.
+
+    Strict technical rules for htmlCode:
+    1. MUST be a full standalone HTML document starting with <!DOCTYPE html><html><head>...<body>...
+    2. MUST be 100% offline-safe: ZERO external URLs, ZERO CDN links, ZERO Google Fonts, ZERO external images or scripts.
+    3. MUST be fully responsive to any resolution (1080p, 4K, 16:9, 9:16, 1:1) using width: 100vw; height: 100vh; overflow: hidden; margin: 0; padding: 0;.
+       If using <canvas>, resize canvas.width = window.innerWidth and canvas.height = window.innerHeight on load and resize, and scale all sizes/widths relative to canvas width/height.
+    4. Animate using EITHER requestAnimationFrame(draw) where draw(now) derives state directly from `now` (milliseconds) OR pure CSS @keyframes.
+       Do NOT rely on setInterval, setTimeout, Math.random() per frame (causes flicker!), or user mouse interaction.
+       Pre-seed any particle positions deterministically once before the draw loop.
+    5. Commercial stock compliance: NO logos, NO brand names, NO copyrighted characters, NO distracting text overlays unless explicitly requested.
+    6. Aim for high aesthetic craft: rich atmospheric gradients, depth layers, smooth easing, balanced color palette, clean motion.
+    7. Keep code clean, bug-free, and well under 220 lines so it renders reliably and fast on mobile WebView.
+""".trimIndent()
+
+internal fun buildAiUserPrompt(request: AiPresetRequest): String = """
+    Create a creative, commercial-grade Adobe Stock motion background HTML/CSS animation preset.
+    User concept: ${request.prompt.trim()}
+    Animation technique preference: ${request.style.label} (${request.style.instructionHint})
+    Target aspect ratio: ${request.aspectTarget.label}
+    Target clip duration: ${request.durationSeconds} seconds (try to make the motion rhythm feel natural and seamless over ~${request.durationSeconds}s).
+    Return a single JSON object with keys:
+    - "name": short catchy preset name (3-6 words, title case)
+    - "description": one-sentence description of the animation aesthetic and use case in Bahasa Indonesia
+    - "htmlCode": complete self-contained HTML5 document (<!DOCTYPE html>...) with inline CSS/JS/Canvas animation ready to render offline
+    - "suggestedCategoryId": official Adobe Stock category ID integer between 1 and 21 (e.g. 8 for Graphic Resources, 19 for Technology, 11 for Landscapes)
+    - "suggestedKeywords": 15 to 25 relevant comma-separated English keywords for Adobe Stock contributor upload
+""".trimIndent()
+
+internal fun stripOptionalCodeFence(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("```")) return trimmed
+    val firstNewline = trimmed.indexOf('\n')
+    val withoutStart = if (firstNewline >= 0) trimmed.substring(firstNewline + 1) else trimmed.removePrefix("```")
+    return withoutStart.trimEnd().removeSuffix("```").trim()
+}
+
+internal fun parseAiPresetJson(rawJson: String, providerLabel: String): Result<AiGeneratedPreset> {
+    val cleaned = stripOptionalCodeFence(rawJson)
+    if (cleaned.isBlank()) {
+        return Result.failure(IllegalStateException("$providerLabel mengembalikan respons kosong. Silakan coba lagi."))
+    }
+    return try {
+        val json = JSONObject(cleaned)
+        val name = json.optString("name", "AI Motion Footage").trim().ifBlank { "AI Motion Footage" }
+        val description = json.optString("description", "").trim()
+        val htmlCode = json.optString("htmlCode", "").trim()
+        val categoryId = json.optInt("suggestedCategoryId", 8).coerceIn(1, 21)
+        val keywords = json.optString("suggestedKeywords", "").trim()
+
+        if (htmlCode.isBlank()) {
+            return Result.failure(IllegalStateException("Kode HTML dari $providerLabel kosong. Coba jelaskan ide animasi lebih detail."))
+        }
+
+        Result.success(
+            AiGeneratedPreset(
+                name = name,
+                description = description.ifBlank { "Animasi HTML/CSS kreatif hasil $providerLabel siap render." },
+                htmlCode = htmlCode,
+                suggestedCategoryId = categoryId,
+                suggestedKeywords = keywords,
+                isSamplePlaceholder = false
+            )
+        )
+    } catch (_: Exception) {
+        Result.failure(IllegalStateException("Format respons JSON dari $providerLabel tidak valid. Silakan coba lagi."))
+    }
+}
+
 class FirebaseAiAnimationRepository : AiAnimationRepository {
     override val requiresFirebaseSetup: Boolean = false
 
@@ -94,24 +165,7 @@ class FirebaseAiAnimationRepository : AiAnimationRepository {
     )
 
     private val sharedSystemInstruction = content {
-        text(
-            """
-            You are an expert motion graphics designer and creative coder specializing in commercial stock video footage for Adobe Stock Contributor.
-            Generate a complete, visually stunning, self-contained HTML5 document that animates smoothly as a professional stock B-roll background loop.
-
-            Strict technical rules for htmlCode:
-            1. MUST be a full standalone HTML document starting with <!DOCTYPE html><html><head>...<body>...
-            2. MUST be 100% offline-safe: ZERO external URLs, ZERO CDN links, ZERO Google Fonts, ZERO external images or scripts.
-            3. MUST be fully responsive to any resolution (1080p, 4K, 16:9, 9:16, 1:1) using width: 100vw; height: 100vh; overflow: hidden; margin: 0; padding: 0;.
-               If using <canvas>, resize canvas.width = window.innerWidth and canvas.height = window.innerHeight on load and resize, and scale all sizes/widths relative to canvas width/height.
-            4. Animate using EITHER requestAnimationFrame(draw) where draw(now) derives state directly from `now` (milliseconds) OR pure CSS @keyframes.
-               Do NOT rely on setInterval, setTimeout, Math.random() per frame (causes flicker!), or user mouse interaction.
-               Pre-seed any particle positions deterministically once before the draw loop.
-            5. Commercial stock compliance: NO logos, NO brand names, NO copyrighted characters, NO distracting text overlays unless explicitly requested.
-            6. Aim for high aesthetic craft: rich atmospheric gradients, depth layers, smooth easing, balanced color palette, clean motion.
-            7. Keep code clean, bug-free, and well under 220 lines so it renders reliably and fast on mobile WebView.
-            """.trimIndent()
-        )
+        text(SHARED_AI_SYSTEM_PROMPT)
     }
 
     private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
@@ -177,14 +231,7 @@ class FirebaseAiAnimationRepository : AiAnimationRepository {
             return Result.failure(IllegalArgumentException("Masukkan deskripsi animasi terlebih dahulu."))
         }
 
-        val userPrompt = """
-            Create a creative, commercial-grade Adobe Stock motion background HTML/CSS animation preset.
-            User concept: $cleanedPrompt
-            Animation technique preference: ${request.style.label} (${request.style.instructionHint})
-            Target aspect ratio: ${request.aspectTarget.label}
-            Target clip duration: ${request.durationSeconds} seconds (try to make the motion rhythm feel natural and seamless over ~${request.durationSeconds}s).
-            Return the structured JSON with complete offline HTML code, title, Indonesian description, Adobe Stock category ID (1-21), and English comma-separated keywords.
-        """.trimIndent()
+        val userPrompt = buildAiUserPrompt(request)
 
         return try {
             val jsonString = runWithFallback { model ->
@@ -198,31 +245,7 @@ class FirebaseAiAnimationRepository : AiAnimationRepository {
                 buffer.toString()
             }
 
-            if (jsonString.isBlank()) {
-                return Result.failure(IllegalStateException("Gemini AI mengembalikan respons kosong. Silakan coba lagi."))
-            }
-
-            val json = JSONObject(jsonString)
-            val name = json.optString("name", "AI Motion Footage").trim().ifBlank { "AI Motion Footage" }
-            val description = json.optString("description", "").trim()
-            val htmlCode = json.optString("htmlCode", "").trim()
-            val categoryId = json.optInt("suggestedCategoryId", 8).coerceIn(1, 21)
-            val keywords = json.optString("suggestedKeywords", "").trim()
-
-            if (htmlCode.isBlank()) {
-                return Result.failure(IllegalStateException("Kode HTML dari Gemini AI kosong. Coba jelaskan ide animasi lebih detail."))
-            }
-
-            Result.success(
-                AiGeneratedPreset(
-                    name = name,
-                    description = description.ifBlank { "Animasi HTML/CSS kreatif hasil Gemini AI siap render." },
-                    htmlCode = htmlCode,
-                    suggestedCategoryId = categoryId,
-                    suggestedKeywords = keywords,
-                    isSamplePlaceholder = false
-                )
-            )
+            parseAiPresetJson(jsonString, "Gemini AI")
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI animation generation timed out after fallback attempt", e)
             Result.failure(Exception("Waktu tunggu habis saat membuat animasi. Silakan coba lagi."))

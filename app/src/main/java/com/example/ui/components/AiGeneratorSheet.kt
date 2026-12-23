@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.AiAnimationStyle
 import com.example.data.ai.AiGeneratedPreset
+import com.example.data.ai.AiProvider
 import com.example.data.model.AdobeStockCategories
 import com.example.ui.theme.MonoSpecStyle
 import com.example.ui.theme.SignalFail
@@ -70,9 +71,17 @@ private val AI_QUICK_PROMPTS = listOf(
 @Composable
 fun AiGeneratorSheet(
     aiState: AiGenerationState,
+    selectedProvider: AiProvider,
+    hasGeminiKey: Boolean,
+    hasOpenAiKey: Boolean,
+    aiKeyMessage: String?,
+    aiKeyMessageIsError: Boolean,
     aspectRatio: Float,
     resolutionBadge: String,
     fpsBadge: String,
+    onSelectProvider: (AiProvider) -> Unit,
+    onSaveApiKey: (AiProvider, String) -> Boolean,
+    onClearApiKey: (AiProvider) -> Unit,
     onGenerate: (prompt: String, style: AiAnimationStyle) -> Unit,
     onApplyToStudio: (AiGeneratedPreset) -> Unit,
     onSaveAsTemplate: (AiGeneratedPreset) -> Unit,
@@ -81,6 +90,14 @@ fun AiGeneratorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var prompt by remember { mutableStateOf("") }
     var selectedStyle by remember { mutableStateOf(AiAnimationStyle.CANVAS_PARTICLES) }
+    var apiKeyDraft by remember(selectedProvider) { mutableStateOf("") }
+    var showApiKey by remember(selectedProvider) { mutableStateOf(false) }
+
+    val hasKeyForSelected = when (selectedProvider) {
+        AiProvider.FIREBASE_GEMINI -> true
+        AiProvider.GEMINI_API -> hasGeminiKey
+        AiProvider.OPENAI_CHATGPT -> hasOpenAiKey
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -117,7 +134,7 @@ fun AiGeneratorSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                SpecPill("GEMINI AI", accent = true)
+                SpecPill(selectedProvider.badgeLabel, accent = true)
             }
 
             Text(
@@ -125,6 +142,63 @@ fun AiGeneratorSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Text(
+                text = stringResource(R.string.ai_provider_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AiProvider.entries.forEach { provider ->
+                    val selected = selectedProvider == provider
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectProvider(provider) },
+                        label = { Text(provider.shortLabel) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = StudioSurfaceVariant,
+                            selectedContainerColor = TallyAmberContainer,
+                            selectedLabelColor = TallyAmber
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = StudioBorder,
+                            selectedBorderColor = TallyAmber.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier.testTag("ai_provider_${provider.id}")
+                    )
+                }
+            }
+
+            if (selectedProvider.supportsKeyInput) {
+                AiApiKeyConfigCard(
+                    provider = selectedProvider,
+                    isSaved = hasKeyForSelected,
+                    draftKey = apiKeyDraft,
+                    showKey = showApiKey,
+                    statusMessage = aiKeyMessage,
+                    isErrorMessage = aiKeyMessageIsError,
+                    onDraftChange = { apiKeyDraft = it },
+                    onToggleShowKey = { showApiKey = !showApiKey },
+                    onSave = {
+                        if (onSaveApiKey(selectedProvider, apiKeyDraft)) {
+                            apiKeyDraft = ""
+                            showApiKey = false
+                        }
+                    },
+                    onClear = {
+                        apiKeyDraft = ""
+                        showApiKey = false
+                        onClearApiKey(selectedProvider)
+                    }
+                )
+            }
 
             OutlinedTextField(
                 value = prompt,
@@ -197,7 +271,9 @@ fun AiGeneratorSheet(
 
             Button(
                 onClick = { onGenerate(prompt, selectedStyle) },
-                enabled = prompt.isNotBlank() && aiState !is AiGenerationState.Generating,
+                enabled = prompt.isNotBlank() &&
+                    hasKeyForSelected &&
+                    aiState !is AiGenerationState.Generating,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -215,7 +291,10 @@ fun AiGeneratorSheet(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.ai_generating), fontWeight = FontWeight.Bold)
+                    Text(
+                        stringResource(R.string.ai_generating_with, selectedProvider.shortLabel),
+                        fontWeight = FontWeight.Bold
+                    )
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
@@ -223,7 +302,10 @@ fun AiGeneratorSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.ai_generate), fontWeight = FontWeight.Bold)
+                    Text(
+                        stringResource(R.string.ai_generate_with, selectedProvider.shortLabel),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 

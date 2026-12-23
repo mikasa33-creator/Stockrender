@@ -1,0 +1,30 @@
+StockRender — Proprietary Software License (All Rights Reserved)
+
+Copyright (c) 2026 StockRender. All rights reserved.
+
+This software and its associated source code, shaders, rendering pipeline,
+UI assets, documentation, and compiled binaries ("Software") are proprietary
+and confidential. They are NOT licensed under an open-source license.
+
+1. Permitted Use:
+   - End users may install and run official compiled builds of StockRender
+     solely for personal or commercial stock content creation as permitted
+     by their tier (Free or Pro).
+
+2. Restrictions:
+   - You may NOT copy, modify, redistribute, sublicense, sell, or publish
+     the source code or modified binaries of this Software without prior
+     written permission from the copyright holder.
+   - You may NOT reverse engineer, decompile, disassemble, tamper with, or
+     bypass the Pro license verification or security mechanisms of this
+     Software, except where expressly permitted by applicable law.
+   - Pro license keys are non-transferable and limited to the permitted
+     number of personal devices per purchase.
+
+3. Third-Party Components:
+   - Third-party open-source libraries bundled via Gradle remain governed
+     by their respective licenses.
+
+4. Disclaimer:
+   - The Software is provided "AS IS", without warranty of any kind,
+     express or implied.

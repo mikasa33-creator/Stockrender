@@ -106,7 +106,9 @@ import kotlin.math.roundToInt
 @Composable
 fun UpscaleScreen(
     uiState: UpscaleUiState,
+    isPro: Boolean,
     viewModel: UpscaleViewModel,
+    onRequirePro: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -505,12 +507,13 @@ fun UpscaleScreen(
                         ) {
                             UpscaleFactor.entries.forEach { factor ->
                                 val selected = uiState.factor == factor
+                                val locked = factor == UpscaleFactor.X4 && !isPro
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .clip(MaterialTheme.shapes.small)
-                                        .clickable { viewModel.setFactor(factor) }
+                                        .clickable { viewModel.setFactor(factor, onRequirePro) }
                                         .testTag("upscale_factor_${factor.multiplier}x"),
                                     shape = MaterialTheme.shapes.small,
                                     color = if (selected) TallyAmberContainer else StudioSurfaceVariant,
@@ -518,9 +521,13 @@ fun UpscaleScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = "${factor.label} (${if (factor == UpscaleFactor.X2) "Cepat" else "Ekstra Tajam"})",
+                                            text = if (locked) {
+                                                "${factor.label} ★ PRO"
+                                            } else {
+                                                "${factor.label} (${if (factor == UpscaleFactor.X2) "Cepat" else "Ekstra Tajam"})"
+                                            },
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) TallyAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (selected || locked) TallyAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         )
                                     }
@@ -538,28 +545,41 @@ fun UpscaleScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             UpscaleProfile.entries.forEach { profile ->
                                 val selected = uiState.profile == profile
+                                val locked = (profile == UpscaleProfile.DIGITAL_ART || profile == UpscaleProfile.ULTRA_SHARP) && !isPro
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(MaterialTheme.shapes.small)
-                                        .clickable { viewModel.setProfile(profile) }
+                                        .clickable { viewModel.setProfile(profile, onRequirePro) }
                                         .testTag("upscale_profile_${profile.id}"),
                                     shape = MaterialTheme.shapes.small,
                                     color = if (selected) TallyAmberContainer else StudioSurfaceVariant,
                                     border = BorderStroke(1.dp, if (selected) TallyAmber else StudioBorder)
                                 ) {
-                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                        Text(
-                                            text = profile.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) TallyAmber else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = profile.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = profile.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) TallyAmber else MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = profile.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (locked) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            SpecPill("PRO", accent = true)
+                                        }
                                     }
                                 }
                             }

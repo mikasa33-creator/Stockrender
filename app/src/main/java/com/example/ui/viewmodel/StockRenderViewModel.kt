@@ -8,14 +8,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiAnimationRepository
 import com.example.data.ai.AiAnimationStyle
+import com.example.data.ai.AiApiKeyStore
 import com.example.data.ai.AiGeneratedPreset
 import com.example.data.ai.AiPresetRequest
+import com.example.data.ai.AiProvider
+import com.example.data.ai.DirectApiAiAnimationRepository
 import com.example.data.ai.FirebaseAiAnimationRepository
 import com.example.data.local.RenderJobEntity
 import com.example.data.local.RenderPresetEntity
 import com.example.data.local.SavedHtmlTemplateEntity
 import com.example.data.local.StockDatabase
 import com.example.data.model.AspectTarget
+import com.example.data.model.CinemaColorGrade
 import com.example.data.model.ComplianceReport
 import com.example.data.model.FrameRateOption
 import com.example.data.model.HtmlStockTemplates
@@ -25,6 +29,8 @@ import com.example.data.model.ResolutionTier
 import com.example.data.model.VideoCodec
 import com.example.data.repository.StockRepository
 import com.example.domain.AdobeStockCompliance
+import com.example.license.ProLicenseManager
+import com.example.license.ProLicenseState
 import com.example.video.HtmlRenderCallback
 import com.example.video.HtmlRenderSuccess
 import com.example.video.HtmlVideoRenderEngine
@@ -94,7 +100,13 @@ data class StudioUiState(
     ),
     val renderStatus: RenderStatus = RenderStatus.Idle,
     val aiState: AiGenerationState = AiGenerationState.Idle,
+    val aiProvider: AiProvider = AiProvider.FIREBASE_GEMINI,
+    val hasGeminiKey: Boolean = false,
+    val hasOpenAiKey: Boolean = false,
+    val aiKeyMessage: String? = null,
+    val aiKeyMessageIsError: Boolean = false,
     val showAiSheet: Boolean = false,
+    val showProSheet: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -105,7 +117,11 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
         jobDao = database.jobDao(),
         htmlTemplateDao = database.htmlTemplateDao()
     )
-    private val aiRepository: AiAnimationRepository = FirebaseAiAnimationRepository()
+    val licenseManager = ProLicenseManager.getInstance(application)
+    val proLicenseState: StateFlow<ProLicenseState> = licenseManager.state
+    private val aiApiKeyStore = AiApiKeyStore(application)
+    private val firebaseAiRepository: AiAnimationRepository = FirebaseAiAnimationRepository()
+    private val directAiRepository: AiAnimationRepository = DirectApiAiAnimationRepository(aiApiKeyStore)
     private val renderEngine = HtmlVideoRenderEngine(application, viewModelScope)
 
     val presets: StateFlow<List<RenderPresetEntity>> = repository.presets
@@ -129,12 +145,76 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
             initialValue = emptyList()
         )
 
-    private val _uiState = MutableStateFlow(StudioUiState())
+    private val _uiState = MutableStateFlow(
+        StudioUiState(
+            aiProvider = aiApiKeyStore.getSelectedProvider(),
+            hasGeminiKey = aiApiKeyStore.hasApiKey(AiProvider.GEMINI_API),
+            hasOpenAiKey = aiApiKeyStore.hasApiKey(AiProvider.OPENAI_CHATGPT)
+        )
+    )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
             repository.ensureBuiltInPresets()
+        }
+        viewModelScope.launch {
+            licenseManager.revalidateStoredLicense(showFeedback = false)
+        }
+    }
+
+    fun openProSheet(reasonMessage: String? = null) {
+        licenseManager.clearFeedback()
+        _uiState.update {
+            it.copy(
+                showProSheet = true,
+                statusMessage = reasonMessage ?: it.statusMessage
+            )
+        }
+    }
+
+    fun closeProSheet() {
+        licenseManager.clearFeedback()
+        _uiState.update { it.copy(showProSheet = false) }
+    }
+
+    fun activateProLicense(rawKey: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = licenseManager.activateLicense(rawKey)
+            if (ok) {
+                onSuccess()
+                _uiState.update { it.copy(statusMessage = "StockRender Pro aktif. Semua fitur terbuka.") }
+            }
+        }
+    }
+
+    fun revalidateProLicense() {
+        viewModelScope.launch {
+            licenseManager.revalidateStoredLicense(showFeedback = true)
+        }
+    }
+
+    fun deactivateProLicense() {
+        licenseManager.deactivateLocalLicense()
+        // Reset Pro-only selections cleanly to Free defaults
+        _uiState.update { state ->
+            val cfg = state.config
+            val safeRes = if (cfg.resolutionTier == ResolutionTier.UHD_4K) ResolutionTier.FHD_1080 else cfg.resolutionTier
+            val safeFps = if (cfg.frameRate == FrameRateOption.FPS_60) FrameRateOption.FPS_30 else cfg.frameRate
+            val safeBitrate = cfg.bitrateMbps.coerceAtMost(ProLicenseManager.FREE_MAX_BITRATE_MBPS)
+            val safeGrade = if (cfg.colorGrade.isPro) CinemaColorGrade.NONE else cfg.colorGrade
+            val next = cfg.copy(
+                resolutionTier = safeRes,
+                frameRate = safeFps,
+                bitrateMbps = safeBitrate,
+                colorGrade = safeGrade,
+                vignetteEnabled = false
+            )
+            state.copy(
+                config = next,
+                complianceReport = AdobeStockCompliance.evaluateHtml(state.htmlCode, next),
+                statusMessage = "Lisensi Pro dilepas. Pengaturan kembali ke mode Gratis."
+            )
         }
     }
 
@@ -151,19 +231,81 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openAiSheet() {
-        _uiState.update { it.copy(showAiSheet = true) }
+        _uiState.update {
+            it.copy(
+                showAiSheet = true,
+                aiProvider = aiApiKeyStore.getSelectedProvider(),
+                hasGeminiKey = aiApiKeyStore.hasApiKey(AiProvider.GEMINI_API),
+                hasOpenAiKey = aiApiKeyStore.hasApiKey(AiProvider.OPENAI_CHATGPT),
+                aiKeyMessage = null,
+                aiKeyMessageIsError = false
+            )
+        }
     }
 
     fun closeAiSheet() {
-        _uiState.update { it.copy(showAiSheet = false) }
+        _uiState.update { it.copy(showAiSheet = false, aiKeyMessage = null, aiKeyMessageIsError = false) }
+    }
+
+    fun selectAiProvider(provider: AiProvider) {
+        aiApiKeyStore.setSelectedProvider(provider)
+        _uiState.update {
+            it.copy(
+                aiProvider = provider,
+                aiKeyMessage = null,
+                aiKeyMessageIsError = false,
+                aiState = if (it.aiState is AiGenerationState.Error) AiGenerationState.Idle else it.aiState
+            )
+        }
+    }
+
+    fun saveAiApiKey(provider: AiProvider, rawKey: String): Boolean {
+        val result = aiApiKeyStore.saveApiKey(provider, rawKey)
+        return result.fold(
+            onSuccess = {
+                _uiState.update {
+                    it.copy(
+                        hasGeminiKey = aiApiKeyStore.hasApiKey(AiProvider.GEMINI_API),
+                        hasOpenAiKey = aiApiKeyStore.hasApiKey(AiProvider.OPENAI_CHATGPT),
+                        aiKeyMessage = "API key ${provider.shortLabel} disimpan terenkripsi di perangkat.",
+                        aiKeyMessageIsError = false,
+                        aiState = if (it.aiState is AiGenerationState.Error) AiGenerationState.Idle else it.aiState
+                    )
+                }
+                true
+            },
+            onFailure = { err ->
+                _uiState.update {
+                    it.copy(
+                        aiKeyMessage = err.localizedMessage ?: "Gagal menyimpan API key.",
+                        aiKeyMessageIsError = true
+                    )
+                }
+                false
+            }
+        )
+    }
+
+    fun clearAiApiKey(provider: AiProvider) {
+        aiApiKeyStore.clearApiKey(provider)
+        _uiState.update {
+            it.copy(
+                hasGeminiKey = aiApiKeyStore.hasApiKey(AiProvider.GEMINI_API),
+                hasOpenAiKey = aiApiKeyStore.hasApiKey(AiProvider.OPENAI_CHATGPT),
+                aiKeyMessage = "API key ${provider.shortLabel} dihapus dari perangkat.",
+                aiKeyMessageIsError = false
+            )
+        }
     }
 
     fun generateAiAnimation(prompt: String, style: AiAnimationStyle) {
         val current = _uiState.value
+        val activeProvider = current.aiProvider
+        val activeRepo = if (activeProvider.supportsKeyInput) directAiRepository else firebaseAiRepository
         _uiState.update { it.copy(aiState = AiGenerationState.Generating) }
         viewModelScope.launch {
             try {
-                val result = aiRepository.generatePreset(
+                val result = activeRepo.generatePreset(
                     AiPresetRequest(
                         prompt = prompt,
                         style = style,
@@ -177,7 +319,7 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
                     _uiState.update {
                         it.copy(
                             aiState = AiGenerationState.Error(
-                                err.localizedMessage ?: "Gagal membuat kode animasi dengan Gemini AI."
+                                err.localizedMessage ?: "Gagal membuat kode animasi dengan ${activeProvider.label}."
                             )
                         )
                     }
@@ -188,7 +330,7 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         aiState = AiGenerationState.Error(
-                            e.localizedMessage ?: "Kesalahan tidak diketahui saat memanggil Gemini AI."
+                            e.localizedMessage ?: "Kesalahan tidak diketahui saat memanggil ${activeProvider.label}."
                         )
                     )
                 }
@@ -355,6 +497,13 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun applyPreset(preset: RenderPresetEntity, navigateToStudio: Boolean = false) {
+        val requiresPro = preset.resolutionTier == ResolutionTier.UHD_4K.name ||
+            preset.frameRate == FrameRateOption.FPS_60.name ||
+            preset.bitrateMbps > ProLicenseManager.FREE_MAX_BITRATE_MBPS
+        if (requiresPro && !licenseManager.isPro) {
+            openProSheet("Preset \"${preset.name}\" memerlukan StockRender Pro.")
+            return
+        }
         _uiState.update { state ->
             val updatedConfig = preset.applyTo(state.config)
             val baseStem = state.activeTemplateId ?: "html_footage"
@@ -381,12 +530,17 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setResolutionTier(tier: ResolutionTier) {
+        if (tier == ResolutionTier.UHD_4K && !licenseManager.isPro) {
+            openProSheet("Render 4K UHD eksklusif untuk StockRender Pro.")
+            return
+        }
         updateConfig { cfg ->
+            val maxBitrate = if (licenseManager.isPro) ProLicenseManager.PRO_MAX_BITRATE_MBPS else ProLicenseManager.FREE_MAX_BITRATE_MBPS
             val suggestedBitrate = when (tier) {
                 ResolutionTier.UHD_4K -> if (cfg.bitrateMbps < 45) 55 else cfg.bitrateMbps
                 ResolutionTier.FHD_1080 -> if (cfg.bitrateMbps > 45 || cfg.bitrateMbps < 18) 25 else cfg.bitrateMbps
                 ResolutionTier.HD_720 -> 12
-            }
+            }.coerceAtMost(maxBitrate)
             val next = cfg.copy(
                 presetId = null,
                 presetName = "Kustom",
@@ -409,6 +563,10 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setFrameRate(fps: FrameRateOption) {
+        if (fps == FrameRateOption.FPS_60 && !licenseManager.isPro) {
+            openProSheet("Frame rate 60 fps eksklusif untuk StockRender Pro.")
+            return
+        }
         updateConfig { cfg ->
             val next = cfg.copy(presetId = null, presetName = "Kustom", frameRate = fps)
             val stem = _uiState.value.activeTemplateId ?: "html_footage"
@@ -417,7 +575,28 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setBitrateMbps(mbps: Int) {
-        updateConfig { it.copy(presetId = null, presetName = "Kustom", bitrateMbps = mbps.coerceIn(10, 100)) }
+        val maxAllowed = if (licenseManager.isPro) {
+            ProLicenseManager.PRO_MAX_BITRATE_MBPS
+        } else {
+            ProLicenseManager.FREE_MAX_BITRATE_MBPS
+        }
+        updateConfig { it.copy(presetId = null, presetName = "Kustom", bitrateMbps = mbps.coerceIn(10, maxAllowed)) }
+    }
+
+    fun setColorGrade(grade: CinemaColorGrade) {
+        if (grade.isPro && !licenseManager.isPro) {
+            openProSheet("Color Grading \"${grade.label}\" eksklusif untuk StockRender Pro.")
+            return
+        }
+        updateConfig { it.copy(colorGrade = grade) }
+    }
+
+    fun setVignetteEnabled(enabled: Boolean) {
+        if (enabled && !licenseManager.isPro) {
+            openProSheet("Cinema Vignette eksklusif untuk StockRender Pro.")
+            return
+        }
+        updateConfig { it.copy(vignetteEnabled = enabled) }
     }
 
     fun setDurationSeconds(seconds: Int) {

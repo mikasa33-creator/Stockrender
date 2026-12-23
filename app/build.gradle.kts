@@ -16,8 +16,13 @@ android {
     applicationId = "com.aistudio.stockrender.vxkmpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 3
-    versionName = "0.1.2"
+    versionCode = 5
+    versionName = "0.1.4"
+
+    val gumroadProductId = (System.getenv("GUMROAD_PRODUCT_ID") ?: "").replace("\"", "")
+    val gumroadCheckoutUrl = (System.getenv("GUMROAD_CHECKOUT_URL") ?: "").replace("\"", "")
+    buildConfigField("String", "GUMROAD_PRODUCT_ID", "\"$gumroadProductId\"")
+    buildConfigField("String", "GUMROAD_CHECKOUT_URL", "\"$gumroadCheckoutUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +81,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GUMROAD_PRODUCT_ID")
+  ignoreList.add("GUMROAD_CHECKOUT_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

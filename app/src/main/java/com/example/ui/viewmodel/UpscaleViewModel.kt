@@ -13,6 +13,7 @@ import com.example.image.UpscaleFactor
 import com.example.image.UpscaleOutputFormat
 import com.example.image.UpscaleProfile
 import com.example.image.UpscaleResult
+import com.example.license.ProLicenseManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +48,7 @@ data class UpscaleUiState(
 )
 
 class UpscaleViewModel(application: Application) : AndroidViewModel(application) {
+    private val licenseManager = ProLicenseManager.getInstance(application)
     private val _uiState = MutableStateFlow(
         UpscaleUiState(
             gpuCapability = GpuImageUpscaler.detectVulkanCapabilities(application)
@@ -95,12 +97,33 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setFactor(factor: UpscaleFactor) {
+    fun setFactor(factor: UpscaleFactor, onRequirePro: (String) -> Unit = {}) {
+        if (factor == UpscaleFactor.X4 && !licenseManager.isPro) {
+            onRequirePro("Upscale 4× Ekstra Tajam eksklusif untuk StockRender Pro.")
+            return
+        }
         _uiState.update { it.copy(factor = factor, savedFile = null) }
     }
 
-    fun setProfile(profile: UpscaleProfile) {
+    fun setProfile(profile: UpscaleProfile, onRequirePro: (String) -> Unit = {}) {
+        val isProProfile = profile == UpscaleProfile.DIGITAL_ART || profile == UpscaleProfile.ULTRA_SHARP
+        if (isProProfile && !licenseManager.isPro) {
+            onRequirePro("Shader \"${profile.label}\" eksklusif untuk StockRender Pro.")
+            return
+        }
         _uiState.update { it.copy(profile = profile, savedFile = null) }
+    }
+
+    fun enforceFreeLimitsIfNeeded() {
+        if (licenseManager.isPro) return
+        _uiState.update { s ->
+            val safeFactor = if (s.factor == UpscaleFactor.X4) UpscaleFactor.X2 else s.factor
+            val safeProfile = if (s.profile == UpscaleProfile.DIGITAL_ART || s.profile == UpscaleProfile.ULTRA_SHARP) {
+                UpscaleProfile.PHOTO
+            } else s.profile
+            if (safeFactor == s.factor && safeProfile == s.profile) s
+            else s.copy(factor = safeFactor, profile = safeProfile, savedFile = null)
+        }
     }
 
     fun setOutputFormat(format: UpscaleOutputFormat) {

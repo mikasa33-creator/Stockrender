@@ -103,7 +103,9 @@ import java.util.Locale
 @Composable
 fun HistoryScreen(
     jobs: List<RenderJobEntity>,
+    isPro: Boolean,
     viewModel: StockRenderViewModel,
+    onRequirePro: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,8 +117,9 @@ fun HistoryScreen(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null && jobs.isNotEmpty()) {
+            val exportTargets = if (isPro) jobs else jobs.take(1)
             scope.launch(Dispatchers.IO) {
-                val csv = viewModel.buildBatchCsv(jobs)
+                val csv = viewModel.buildBatchCsv(exportTargets)
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(csv.toByteArray(Charsets.UTF_8))
@@ -235,7 +238,11 @@ fun HistoryScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Filename, Title, Keywords, Category, Releases",
+                                        text = if (isPro || jobs.size <= 1) {
+                                            "Filename, Title, Keywords, Category, Releases"
+                                        } else {
+                                            "Gratis: 1 klip terbaru • Batch (${jobs.size}) butuh Pro"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -244,8 +251,12 @@ fun HistoryScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                        saveCsvLauncher.launch("adobe_stock_$stamp.csv")
+                                        if (!isPro && jobs.size > 1) {
+                                            onRequirePro("Export CSV Batch (${jobs.size} klip) eksklusif untuk StockRender Pro.")
+                                        } else {
+                                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                            saveCsvLauncher.launch("adobe_stock_$stamp.csv")
+                                        }
                                     },
                                     modifier = Modifier.testTag("save_csv_button"),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -257,15 +268,19 @@ fun HistoryScreen(
                                         tint = TallyAmber
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Simpan", color = TallyAmber)
+                                    Text(if (!isPro && jobs.size > 1) "Batch PRO" else "Simpan", color = TallyAmber)
                                 }
                                 IconButton(
                                     onClick = {
-                                        scope.launch {
-                                            val csv = withContext(Dispatchers.Default) {
-                                                viewModel.buildBatchCsv(jobs)
+                                        if (!isPro && jobs.size > 1) {
+                                            onRequirePro("Bagikan CSV Batch eksklusif untuk StockRender Pro.")
+                                        } else {
+                                            scope.launch {
+                                                val csv = withContext(Dispatchers.Default) {
+                                                    viewModel.buildBatchCsv(if (isPro) jobs else jobs.take(1))
+                                                }
+                                                ShareHelper.shareCsv(context, csv)
                                             }
-                                            ShareHelper.shareCsv(context, csv)
                                         }
                                     },
                                     modifier = Modifier.testTag("share_csv_button")

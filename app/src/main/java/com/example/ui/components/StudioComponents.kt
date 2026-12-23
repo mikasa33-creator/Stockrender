@@ -211,10 +211,17 @@ fun HtmlLiveMonitor(
     fpsBadge: String,
     onReload: () -> Unit,
     modifier: Modifier = Modifier,
-    isPaused: Boolean = false
+    isPaused: Boolean = false,
+    colorGrade: com.example.data.model.CinemaColorGrade = com.example.data.model.CinemaColorGrade.NONE,
+    vignetteEnabled: Boolean = false
 ) {
-    val wrappedHtml = remember(htmlCode, reloadToken) {
-        HtmlSandbox.wrapHtml(htmlCode, deterministicClock = false)
+    val wrappedHtml = remember(htmlCode, reloadToken, colorGrade, vignetteEnabled) {
+        HtmlSandbox.wrapHtml(
+            rawHtml = htmlCode,
+            deterministicClock = false,
+            colorGrade = colorGrade,
+            vignetteEnabled = vignetteEnabled
+        )
     }
     val monitorAspect = when {
         aspectRatio < 0.8f -> 0.82f // keep vertical preview compact & scannable in mobile scroll

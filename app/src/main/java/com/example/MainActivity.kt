@@ -59,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.SavedHtmlTemplateEntity
 import com.example.domain.AdobeStockCompliance
 import com.example.ui.components.AiGeneratorSheet
+import com.example.ui.components.ProLicenseSheet
 import com.example.ui.components.RenderStatusDialog
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PresetsScreen
@@ -137,6 +138,7 @@ private fun StockRenderApp(
     upscaleViewModel: UpscaleViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val proState by viewModel.proLicenseState.collectAsStateWithLifecycle()
     val upscaleUiState by upscaleViewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val savedTemplates by viewModel.savedTemplates.collectAsStateWithLifecycle()
@@ -144,6 +146,12 @@ private fun StockRenderApp(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(proState.isPro) {
+        if (!proState.isPro) {
+            upscaleViewModel.enforceFreeLimitsIfNeeded()
+        }
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
@@ -204,6 +212,7 @@ private fun StockRenderApp(
                 ) { innerPadding ->
                     AppTabContent(
                         uiState = uiState,
+                        isPro = proState.isPro,
                         upscaleUiState = upscaleUiState,
                         presets = presets,
                         savedTemplates = savedTemplates,
@@ -255,6 +264,7 @@ private fun StockRenderApp(
             ) { innerPadding ->
                 AppTabContent(
                     uiState = uiState,
+                    isPro = proState.isPro,
                     upscaleUiState = upscaleUiState,
                     presets = presets,
                     savedTemplates = savedTemplates,
@@ -287,13 +297,31 @@ private fun StockRenderApp(
         val (targetW, targetH) = AdobeStockCompliance.resolveHtmlTargetDimensions(uiState.config)
         AiGeneratorSheet(
             aiState = uiState.aiState,
+            selectedProvider = uiState.aiProvider,
+            hasGeminiKey = uiState.hasGeminiKey,
+            hasOpenAiKey = uiState.hasOpenAiKey,
+            aiKeyMessage = uiState.aiKeyMessage,
+            aiKeyMessageIsError = uiState.aiKeyMessageIsError,
             aspectRatio = uiState.config.aspectTarget.ratio,
             resolutionBadge = "${targetW}×${targetH}",
             fpsBadge = uiState.config.frameRate.label,
+            onSelectProvider = { provider -> viewModel.selectAiProvider(provider) },
+            onSaveApiKey = { provider, rawKey -> viewModel.saveAiApiKey(provider, rawKey) },
+            onClearApiKey = { provider -> viewModel.clearAiApiKey(provider) },
             onGenerate = { prompt, style -> viewModel.generateAiAnimation(prompt, style) },
             onApplyToStudio = { preset -> viewModel.applyAiPresetToStudio(preset) },
             onSaveAsTemplate = { preset -> viewModel.saveAiPresetAsTemplate(preset) },
             onDismiss = { viewModel.closeAiSheet() }
+        )
+    }
+
+    if (uiState.showProSheet) {
+        ProLicenseSheet(
+            licenseState = proState,
+            onActivate = { key, onSuccess -> viewModel.activateProLicense(key, onSuccess) },
+            onRevalidate = { viewModel.revalidateProLicense() },
+            onDeactivate = { viewModel.deactivateProLicense() },
+            onDismiss = { viewModel.closeProSheet() }
         )
     }
 }
@@ -334,6 +362,7 @@ private fun NavIconWithBadge(
 @Composable
 private fun AppTabContent(
     uiState: com.example.ui.viewmodel.StudioUiState,
+    isPro: Boolean,
     upscaleUiState: UpscaleUiState,
     presets: List<com.example.data.local.RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
@@ -348,13 +377,16 @@ private fun AppTabContent(
             when (tab) {
                 AppTab.STUDIO -> StudioScreen(
                     uiState = uiState,
+                    isPro = isPro,
                     presets = presets,
                     savedTemplates = savedTemplates,
                     viewModel = viewModel
                 )
                 AppTab.UPSCALE -> UpscaleScreen(
                     uiState = upscaleUiState,
+                    isPro = isPro,
                     viewModel = upscaleViewModel,
+                    onRequirePro = { reason -> viewModel.openProSheet(reason) },
                     onShowMessage = onShowMessage
                 )
                 AppTab.PRESETS -> PresetsScreen(
@@ -365,7 +397,9 @@ private fun AppTabContent(
                 )
                 AppTab.HISTORY -> HistoryScreen(
                     jobs = jobs,
-                    viewModel = viewModel
+                    isPro = isPro,
+                    viewModel = viewModel,
+                    onRequirePro = { reason -> viewModel.openProSheet(reason) }
                 )
             }
         }
