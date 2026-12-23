@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.ComplianceLevel
 import com.example.domain.AdobeStockCompliance
 import com.example.image.GpuImageUpscaler
+import com.example.image.UpscaleEngineMode
 import com.example.image.UpscaleFactor
 import com.example.image.UpscaleOutputFormat
 import com.example.image.UpscaleProfile
@@ -127,10 +128,19 @@ fun UpscaleScreen(
     }
 
     val doneResult = (uiState.status as? UpscaleStatus.Done)?.result
-    val targetInfo = remember(uiState.sourceBitmap, uiState.factor) {
+    val maxOutDim = remember(uiState.lowCpuMode, uiState.gpuCapability) {
+        if (uiState.lowCpuMode) uiState.gpuCapability.recommendedMaxOutputDim
+        else GpuImageUpscaler.MAX_OUTPUT_DIMENSION
+    }
+    val targetInfo = remember(uiState.sourceBitmap, uiState.factor, maxOutDim) {
         val src = uiState.sourceBitmap
         if (src != null) {
-            val (tw, th, capped) = GpuImageUpscaler.resolveTargetDimensions(src.width, src.height, uiState.factor)
+            val (tw, th, capped) = GpuImageUpscaler.resolveTargetDimensions(
+                src.width,
+                src.height,
+                uiState.factor,
+                maxOutDim
+            )
             val mp = (tw.toLong() * th.toLong()) / 1_000_000.0
             Triple(tw, th, mp to capped)
         } else null
@@ -175,12 +185,18 @@ fun UpscaleScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         SpecPill(
-                            text = if (uiState.gpuCapability.supportsVulkan) {
-                                "VULKAN ${uiState.gpuCapability.vulkanVersionLabel}"
-                            } else {
-                                "CPU TILED"
+                            text = when (uiState.engineMode) {
+                                UpscaleEngineMode.CPU_UNIVERSAL -> "CPU UNIVERSAL"
+                                UpscaleEngineMode.VULKAN_1_2 -> "VULKAN 1.2"
+                                UpscaleEngineMode.VULKAN_1_3 -> "VULKAN 1.3"
+                                UpscaleEngineMode.AUTO -> if (uiState.gpuCapability.supportsVulkan) {
+                                    "VULKAN ${uiState.gpuCapability.vulkanVersionLabel}"
+                                } else {
+                                    "CPU UNIVERSAL"
+                                }
                             },
-                            accent = uiState.gpuCapability.supportsVulkan
+                            accent = uiState.engineMode != UpscaleEngineMode.CPU_UNIVERSAL &&
+                                uiState.gpuCapability.supportsAgslGpuShader
                         )
                     }
                 }
@@ -201,18 +217,18 @@ fun UpscaleScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Memory,
                                 contentDescription = null,
-                                tint = if (uiState.gpuCapability.supportsVulkan) SignalPass else TallyAmber,
+                                tint = if (uiState.engineMode != UpscaleEngineMode.CPU_UNIVERSAL && uiState.gpuCapability.supportsVulkan) SignalPass else TallyAmber,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = uiState.gpuCapability.activeEngineLabel,
+                                    text = uiState.gpuCapability.effectiveEngineLabel(uiState.engineMode),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Catmull-Rom 16-tap + FidelityFX CAS shader tiled — tanpa beban model berat (aman di Helio G99).",
+                                    text = "RAM ${"%.1f".format(uiState.gpuCapability.totalRamGb)} GB • ${uiState.gpuCapability.cpuCores} core • Shader ringan tanpa model berat, aman untuk chipset kentang & driver Vulkan mod.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -455,7 +471,7 @@ fun UpscaleScreen(
                             if (capped) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Dibatasi otomatis ke maks ${GpuImageUpscaler.MAX_OUTPUT_DIMENSION}px agar aman untuk RAM.",
+                                    text = "Dibatasi otomatis ke maks ${maxOutDim}px agar aman untuk RAM perangkat.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SignalWarn
                                 )
@@ -590,6 +606,61 @@ fun UpscaleScreen(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Engine / Versi Vulkan",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            UpscaleEngineMode.entries.chunked(2).forEach { rowModes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowModes.forEach { mode ->
+                                        val selected = uiState.engineMode == mode
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(MaterialTheme.shapes.small)
+                                                .clickable { viewModel.setEngineMode(mode) }
+                                                .testTag("upscale_engine_${mode.id}"),
+                                            shape = MaterialTheme.shapes.small,
+                                            color = if (selected) TallyAmberContainer else StudioSurfaceVariant,
+                                            border = BorderStroke(1.dp, if (selected) TallyAmber else StudioBorder)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                            ) {
+                                                Text(
+                                                    text = mode.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) TallyAmber else MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    text = mode.subtitle,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Mode Vulkan 1.2/1.3 mengatur profil tile & kompatibilitas shader AGSL (aman untuk driver mod). Driver .so sistem tetap diatur perangkat.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -609,12 +680,12 @@ fun UpscaleScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Mode Hemat CPU (Helio G99)",
+                                        text = "Mode Hemat CPU (Universal / Kentang)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Tile lebih kecil & jeda mikro agar HP tetap adem",
+                                        text = "Tile lebih kecil, RAM aman & jeda mikro agar semua HP tetap adem",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

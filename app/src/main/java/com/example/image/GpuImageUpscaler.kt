@@ -91,24 +91,93 @@ enum class UpscaleFactor(val multiplier: Int, val label: String) {
 }
 
 enum class UpscaleOutputFormat(val label: String, val extension: String, val mimeType: String) {
-    JPEG_95("JPEG 95% (Adobe Stock)", "jpg", "image/jpeg"),
+    JPEG_95("JPEG 95% (Stock)", "jpg", "image/jpeg"),
     PNG_LOSSLESS("PNG Lossless", "png", "image/png")
+}
+
+enum class UpscaleEngineMode(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    AUTO(
+        id = "auto",
+        label = "Otomatis",
+        shortLabel = "AUTO",
+        subtitle = "Deteksi terbaik, fallback CPU aman"
+    ),
+    VULKAN_1_3(
+        id = "vulkan_1_3",
+        label = "Vulkan 1.3",
+        shortLabel = "VK 1.3",
+        subtitle = "Tile penuh untuk driver 1.3 / mod"
+    ),
+    VULKAN_1_2(
+        id = "vulkan_1_2",
+        label = "Vulkan 1.2",
+        shortLabel = "VK 1.2",
+        subtitle = "Tile aman untuk driver 1.2 / mod"
+    ),
+    CPU_UNIVERSAL(
+        id = "cpu_universal",
+        label = "CPU Universal",
+        shortLabel = "CPU",
+        subtitle = "Stabil di semua chipset kentang"
+    )
 }
 
 data class GpuCapabilityInfo(
     val supportsVulkan: Boolean,
+    val vulkanMajor: Int,
+    val vulkanMinor: Int,
     val vulkanVersionLabel: String,
     val vulkanLevel: Int,
     val glEsVersion: String,
-    val supportsAgslGpuShader: Boolean
+    val supportsAgslGpuShader: Boolean,
+    val totalRamGb: Double = 6.0,
+    val cpuCores: Int = 8,
+    val isLowEndDevice: Boolean = false
 ) {
-    val activeEngineLabel: String
+    val recommendedMaxInputSide: Int
         get() = when {
-            supportsAgslGpuShader && supportsVulkan -> "Vulkan $vulkanVersionLabel • AGSL GPU"
-            supportsAgslGpuShader -> "GPU AGSL Shader"
-            supportsVulkan -> "Vulkan $vulkanVersionLabel • Tiled CPU"
-            else -> "CPU Tiled (Bicubic + CAS)"
+            totalRamGb <= 3.5 -> 1600
+            totalRamGb <= 4.5 -> 2048
+            else -> 2560
         }
+
+    val recommendedMaxOutputDim: Int
+        get() = when {
+            totalRamGb <= 3.5 -> 4096
+            totalRamGb <= 4.5 -> 6144
+            else -> GpuImageUpscaler.MAX_OUTPUT_DIMENSION
+        }
+
+    val activeEngineLabel: String
+        get() = effectiveEngineLabel(UpscaleEngineMode.AUTO)
+
+    fun effectiveEngineLabel(mode: UpscaleEngineMode): String = when (mode) {
+        UpscaleEngineMode.CPU_UNIVERSAL -> "CPU Universal (Bicubic + CAS)"
+        UpscaleEngineMode.VULKAN_1_2 -> if (supportsAgslGpuShader) {
+            "Vulkan 1.2 Compat • AGSL GPU"
+        } else {
+            "CPU Universal (OS < Android 13)"
+        }
+        UpscaleEngineMode.VULKAN_1_3 -> if (supportsAgslGpuShader) {
+            "Vulkan 1.3 • AGSL GPU"
+        } else {
+            "CPU Universal (OS < Android 13)"
+        }
+        UpscaleEngineMode.AUTO -> when {
+            supportsAgslGpuShader && supportsVulkan && (vulkanMajor > 1 || vulkanMinor >= 3) ->
+                "Vulkan $vulkanVersionLabel • AGSL GPU"
+            supportsAgslGpuShader && supportsVulkan ->
+                "Vulkan $vulkanVersionLabel Compat • AGSL GPU"
+            supportsAgslGpuShader -> "GPU AGSL Shader (Auto)"
+            supportsVulkan -> "Vulkan $vulkanVersionLabel • CPU Universal"
+            else -> "CPU Universal (Bicubic + CAS)"
+        }
+    }
 }
 
 data class UpscaleResult(
@@ -238,6 +307,8 @@ object GpuImageUpscaler {
         val pm = context.packageManager
         val hasVulkan = pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
         var vulkanLevel = -1
+        var vulkanMajor = 0
+        var vulkanMinor = 0
         var vulkanVersionLabel = "Tidak Tersedia"
 
         if (hasVulkan) {
@@ -249,25 +320,41 @@ object GpuImageUpscaler {
             }
             vulkanLevel = levelFeature?.version ?: 0
             val ver = versionFeature?.version ?: 0
-            vulkanVersionLabel = if (ver > 0) {
-                val major = (ver shr 22) and 0x3FF
-                val minor = (ver shr 12) and 0x3FF
-                "$major.$minor"
+            if (ver > 0) {
+                vulkanMajor = (ver shr 22) and 0x3FF
+                vulkanMinor = (ver shr 12) and 0x3FF
+                vulkanVersionLabel = "$vulkanMajor.$vulkanMinor"
             } else {
-                "1.0+"
+                vulkanMajor = 1
+                vulkanMinor = 0
+                vulkanVersionLabel = "1.0+"
             }
         }
 
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val glEs = am?.deviceConfigurationInfo?.glEsVersion ?: "2.0"
+        val memInfo = ActivityManager.MemoryInfo()
+        val totalRamGb = if (am != null) {
+            am.getMemoryInfo(memInfo)
+            memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        } else {
+            6.0
+        }
+        val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val supportsAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val isLowEnd = totalRamGb <= 4.5 || cpuCores <= 4 || !hasVulkan || !supportsAgsl
 
         return GpuCapabilityInfo(
             supportsVulkan = hasVulkan,
+            vulkanMajor = vulkanMajor,
+            vulkanMinor = vulkanMinor,
             vulkanVersionLabel = vulkanVersionLabel,
             vulkanLevel = vulkanLevel,
             glEsVersion = glEs,
-            supportsAgslGpuShader = supportsAgsl
+            supportsAgslGpuShader = supportsAgsl,
+            totalRamGb = totalRamGb,
+            cpuCores = cpuCores,
+            isLowEndDevice = isLowEnd
         )
     }
 
@@ -351,13 +438,15 @@ object GpuImageUpscaler {
     fun resolveTargetDimensions(
         srcW: Int,
         srcH: Int,
-        factor: UpscaleFactor
+        factor: UpscaleFactor,
+        maxOutputDim: Int = MAX_OUTPUT_DIMENSION
     ): Triple<Int, Int, Boolean> {
         val rawW = srcW * factor.multiplier
         val rawH = srcH * factor.multiplier
+        val safeMax = maxOutputDim.coerceIn(1024, MAX_OUTPUT_DIMENSION)
         val maxRaw = max(rawW, rawH)
-        return if (maxRaw > MAX_OUTPUT_DIMENSION) {
-            val scale = MAX_OUTPUT_DIMENSION.toFloat() / maxRaw.toFloat()
+        return if (maxRaw > safeMax) {
+            val scale = safeMax.toFloat() / maxRaw.toFloat()
             val cappedW = (rawW * scale).roundToInt().coerceAtLeast(1)
             val cappedH = (rawH * scale).roundToInt().coerceAtLeast(1)
             Triple(cappedW, cappedH, true)
@@ -372,15 +461,31 @@ object GpuImageUpscaler {
         factor: UpscaleFactor,
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
+        engineMode: UpscaleEngineMode = UpscaleEngineMode.AUTO,
         onProgress: (percent: Int, statusLabel: String) -> Unit
     ): Result<UpscaleResult> = withContext(Dispatchers.Default) {
         try {
             val startMs = System.currentTimeMillis()
             val caps = detectVulkanCapabilities(context)
-            val (outW, outH, wasCapped) = resolveTargetDimensions(source.width, source.height, factor)
+            val safeMaxDim = if (lowCpuMode) caps.recommendedMaxOutputDim else MAX_OUTPUT_DIMENSION
+            val (outW, outH, wasCapped) = resolveTargetDimensions(
+                srcW = source.width,
+                srcH = source.height,
+                factor = factor,
+                maxOutputDim = safeMaxDim
+            )
 
             val outputBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val gpuSuccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val wantsGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                engineMode != UpscaleEngineMode.CPU_UNIVERSAL
+            val useCompatVk12 = when (engineMode) {
+                UpscaleEngineMode.VULKAN_1_2 -> true
+                UpscaleEngineMode.VULKAN_1_3 -> false
+                UpscaleEngineMode.AUTO -> !(caps.supportsVulkan && (caps.vulkanMajor > 1 || caps.vulkanMinor >= 3))
+                UpscaleEngineMode.CPU_UNIVERSAL -> true
+            }
+
+            val gpuSuccess = if (wantsGpu) {
                 runCatching {
                     upscaleWithAgslGpu(
                         source = source,
@@ -389,6 +494,7 @@ object GpuImageUpscaler {
                         outH = outH,
                         profile = profile,
                         lowCpuMode = lowCpuMode,
+                        compatVk12 = useCompatVk12,
                         onProgress = onProgress
                     )
                 }.isSuccess
@@ -396,19 +502,37 @@ object GpuImageUpscaler {
                 false
             }
 
-            val engineLabel = if (gpuSuccess) {
-                if (caps.supportsVulkan) "Vulkan ${caps.vulkanVersionLabel} • AGSL GPU" else "GPU AGSL Shader"
-            } else {
-                upscaleTiledCpu(
-                    source = source,
-                    output = outputBitmap,
-                    outW = outW,
-                    outH = outH,
-                    profile = profile,
-                    lowCpuMode = lowCpuMode,
-                    onProgress = onProgress
-                )
-                if (lowCpuMode) "CPU Tiled (Eco G99 • Bicubic+CAS)" else "CPU Tiled (Bicubic+CAS)"
+            val engineLabel = when {
+                gpuSuccess && engineMode == UpscaleEngineMode.VULKAN_1_2 ->
+                    "Vulkan 1.2 Compat • AGSL GPU"
+                gpuSuccess && engineMode == UpscaleEngineMode.VULKAN_1_3 ->
+                    "Vulkan 1.3 • AGSL GPU"
+                gpuSuccess && useCompatVk12 && caps.supportsVulkan ->
+                    "Vulkan ${caps.vulkanVersionLabel} Compat • AGSL GPU"
+                gpuSuccess && caps.supportsVulkan ->
+                    "Vulkan ${caps.vulkanVersionLabel} • AGSL GPU"
+                gpuSuccess ->
+                    "GPU AGSL Shader"
+                else -> {
+                    upscaleTiledCpu(
+                        source = source,
+                        output = outputBitmap,
+                        outW = outW,
+                        outH = outH,
+                        profile = profile,
+                        lowCpuMode = lowCpuMode || caps.isLowEndDevice,
+                        isLowRam = caps.totalRamGb <= 4.5,
+                        onProgress = onProgress
+                    )
+                    when {
+                        engineMode == UpscaleEngineMode.CPU_UNIVERSAL ->
+                            if (lowCpuMode) "CPU Universal (Hemat Daya)" else "CPU Universal (Bicubic+CAS)"
+                        wantsGpu ->
+                            "CPU Universal (Fallback GPU)"
+                        else ->
+                            if (lowCpuMode) "CPU Universal (Hemat Daya)" else "CPU Universal (Bicubic+CAS)"
+                    }
+                }
             }
 
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
@@ -443,11 +567,18 @@ object GpuImageUpscaler {
         outH: Int,
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
+        compatVk12: Boolean,
         onProgress: (percent: Int, statusLabel: String) -> Unit
     ) = coroutineScope {
         val srcW = source.width
         val srcH = source.height
-        val tileSize = if (lowCpuMode) 768 else TILE_OUT_GPU
+        val tileSize = when {
+            compatVk12 && lowCpuMode -> 512
+            compatVk12 -> 640
+            lowCpuMode -> 768
+            else -> TILE_OUT_GPU
+        }
+        val modeTag = if (compatVk12) "VK 1.2" else "VK 1.3"
         val cols = (outW + tileSize - 1) / tileSize
         val rows = (outH + tileSize - 1) / tileSize
         val totalTiles = cols * rows
@@ -486,12 +617,20 @@ object GpuImageUpscaler {
                     val patchH = clampedY1 - clampedY0
                     val srcTile = Bitmap.createBitmap(source, clampedX0, clampedY0, patchW, patchH)
 
+                    val usageFlags = if (compatVk12) {
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
+                            HardwareBuffer.USAGE_CPU_READ_RARELY
+                    } else {
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+                    }
                     val imageReader = ImageReader.newInstance(
                         tw,
                         th,
                         PixelFormat.RGBA_8888,
                         2,
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+                        usageFlags
                     )
 
                     try {
@@ -557,8 +696,12 @@ object GpuImageUpscaler {
 
                     doneTiles++
                     val pct = ((doneTiles * 100f) / totalTiles).roundToInt().coerceIn(0, 100)
-                    onProgress(pct, "Shader GPU • Tile $doneTiles/$totalTiles")
-                    if (lowCpuMode) delay(2L)
+                    onProgress(pct, "$modeTag Shader • Tile $doneTiles/$totalTiles")
+                    if (compatVk12 && lowCpuMode) {
+                        delay(5L)
+                    } else if (compatVk12 || lowCpuMode) {
+                        delay(3L)
+                    }
                 }
             }
         } finally {
@@ -573,6 +716,7 @@ object GpuImageUpscaler {
         outH: Int,
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
+        isLowRam: Boolean = false,
         onProgress: (percent: Int, statusLabel: String) -> Unit
     ) = coroutineScope {
         val srcW = source.width
@@ -580,9 +724,14 @@ object GpuImageUpscaler {
         val srcPixels = IntArray(srcW * srcH)
         source.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
 
-        val tileH = TILE_OUT_CPU
+        val tileH = if (lowCpuMode || isLowRam) 128 else TILE_OUT_CPU
         val rowBands = (outH + tileH - 1) / tileH
-        val workers = if (lowCpuMode) 2 else Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val workers = when {
+            isLowRam && lowCpuMode -> 1.coerceAtLeast(min(2, cores / 2))
+            lowCpuMode -> min(2, cores)
+            else -> cores.coerceIn(1, 4)
+        }
 
         var doneBands = 0
         var bandIdx = 0

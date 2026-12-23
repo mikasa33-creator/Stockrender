@@ -703,12 +703,12 @@ fun StudioScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Mode Hemat CPU (Helio G99)",
+                                        text = "Mode Hemat CPU (Universal / Kentang)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Ringankan beban render WebView & batasi thread agar HP tetap adem.",
+                                        text = "Ringankan render WebView & RAM agar adem di Helio G99 maupun chipset kentang.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

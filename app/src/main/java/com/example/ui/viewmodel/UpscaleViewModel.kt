@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.image.GpuCapabilityInfo
 import com.example.image.GpuImageUpscaler
 import com.example.image.SavedUpscaleFile
+import com.example.image.UpscaleEngineMode
 import com.example.image.UpscaleFactor
 import com.example.image.UpscaleOutputFormat
 import com.example.image.UpscaleProfile
@@ -37,6 +38,7 @@ data class UpscaleUiState(
     val factor: UpscaleFactor = UpscaleFactor.X2,
     val profile: UpscaleProfile = UpscaleProfile.PHOTO,
     val outputFormat: UpscaleOutputFormat = UpscaleOutputFormat.JPEG_95,
+    val engineMode: UpscaleEngineMode = UpscaleEngineMode.AUTO,
     val lowCpuMode: Boolean = true,
     val status: UpscaleStatus = UpscaleStatus.Idle,
     val savedFile: SavedUpscaleFile? = null,
@@ -65,7 +67,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                 GpuImageUpscaler.decodeBoundedBitmap(
                     context = getApplication(),
                     uri = uri,
-                    maxSide = 2560
+                    maxSide = _uiState.value.gpuCapability.recommendedMaxInputSide
                 )
             }
             result.onSuccess { bmp ->
@@ -105,6 +107,10 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(outputFormat = format, savedFile = null) }
     }
 
+    fun setEngineMode(mode: UpscaleEngineMode) {
+        _uiState.update { it.copy(engineMode = mode) }
+    }
+
     fun setLowCpuMode(enabled: Boolean) {
         _uiState.update { it.copy(lowCpuMode = enabled) }
     }
@@ -133,6 +139,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                     factor = current.factor,
                     profile = current.profile,
                     lowCpuMode = current.lowCpuMode,
+                    engineMode = current.engineMode,
                     onProgress = { pct, label ->
                         _uiState.update { s ->
                             if (s.status is UpscaleStatus.Processing) {

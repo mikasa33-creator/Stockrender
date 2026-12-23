@@ -230,7 +230,13 @@ class FirebaseAiAnimationRepository : AiAnimationRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI animation generation failed", e)
-            Result.failure(Exception(e.localizedMessage ?: "Gagal terhubung ke Gemini AI."))
+            val msg = e.localizedMessage.orEmpty()
+            val friendly = if ("FirebaseApp" in msg || "initializeApp" in msg) {
+                "Firebase AI belum terinisialisasi di APK ini. Pastikan file app/google-services.json ada saat build."
+            } else {
+                msg.ifBlank { "Gagal terhubung ke Gemini AI." }
+            }
+            Result.failure(Exception(friendly))
         }
     }
 }

@@ -76,6 +76,14 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Check Firebase config
+        run: |
+          if [ -s "app/google-services.json" ]; then
+            echo "Found app/google-services.json"
+          else
+            echo "::warning::app/google-services.json not found; Firebase AI features will be unavailable in this APK."
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
@@ -239,9 +247,10 @@ jobs:
             ## StockRender ${{ steps.meta.outputs.tag }}
 
             ### Perubahan Utama
-            - **Fix Blackscreen Render MP4**: WebView render kini aktif dalam batas layar (di belakang UI), memakai `LAYER_TYPE_SOFTWARE` untuk HTML/Canvas/SVG/CSS (mencegah frame hitam di GPU Helio G99/Mali), sinkronisasi `postVisualStateCallback` sebelum `draw()`, resize otomatis frame 0, pemulihan frame hitam awal, dan konversi NV12 lebih cepat.
-            - **Fix Upscale Gambar (Vulkan/Mali AFBC)**: Membaca hasil shader GPU melalui `SyncFence` + `Bitmap.wrapHardwareBuffer` (bukan raw buffer CPU) agar bebas garis hitam/noise terkompresi di GPU Mali-G57 Helio G99, plus perbaikan pembacaan dimensi gambar (`ImageDecoder` + koreksi EXIF).
-            - **Optimasi Helio G99**: Mode hemat CPU untuk render MP4 dan Upscale gambar offline gaya Upscayl.
+            - **Upscale Universal + Pilihan Vulkan 1.2 / 1.3**: Tambah selector **Otomatis**, **Vulkan 1.3**, **Vulkan 1.2 Compat** (ramah driver mod & tile aman), dan **CPU Universal** (stabil untuk chipset kentang & Android 7–15).
+            - **Optimasi RAM & Chipset Kentang**: Batas resolusi internal & jumlah thread kini menyesuaikan RAM perangkat otomatis untuk mencegah lag/OOM di Upscale dan Render MP4.
+            - **Perbaikan Tampilan & Pesan AI**: Label `JPEG 95% (Stock)` tidak terpotong lagi dan pesan error inisialisasi Firebase AI lebih jelas.
+            - **Termasuk Perbaikan Sebelumnya**: Fix garis hitam Mali AFBC pada Upscale GPU dan fix blackscreen render MP4.
 
             > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android.
           files: |

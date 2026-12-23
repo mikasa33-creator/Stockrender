@@ -1,5 +1,6 @@
 package com.example.video
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -114,19 +115,33 @@ class HtmlVideoRenderEngine(
                     resolveEncoderAndSize(preferredMime, requestedW, requestedH)
 
                 val bitrateBps = (config.bitrateMbps.coerceIn(8, 100)) * 1_000_000
-                // Adaptive capture resolution: Eco Mode (Helio G99) caps internal WebView rasterization
-                // at 1280px long side (2.25x less CPU work at 1080p) while still encoding full target size.
-                val maxCaptureLong = if (config.lowCpuMode) 1280 else 1920
+                // Adaptive capture resolution: Eco Mode reduces WebView rasterization work
+                // universally (960px on <=4.5GB RAM devices, 1280px on 6GB+ eco, 1920px normal)
+                // while still encoding the full target MP4 resolution.
+                val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                val totalRamGb = if (am != null) {
+                    am.getMemoryInfo(memInfo)
+                    memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                } else {
+                    6.0
+                }
+                val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+                val maxCaptureLong = when {
+                    config.lowCpuMode && totalRamGb <= 4.5 -> 960
+                    config.lowCpuMode -> 1280
+                    else -> 1920
+                }
                 val scaleToCapture = minOf(
                     1f,
                     maxCaptureLong.toFloat() / maxOf(finalW, finalH).toFloat()
                 )
                 val captureW = (((finalW * scaleToCapture).roundToInt() + 1) and 1.inv()).coerceAtLeast(320)
                 val captureH = (((finalH * scaleToCapture).roundToInt() + 1) and 1.inv()).coerceAtLeast(320)
-                val stripeCount = if (config.lowCpuMode) {
-                    2 // Keep big Cortex-A76 cores cool without starving UI/thermal throttling
-                } else {
-                    Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+                val stripeCount = when {
+                    config.lowCpuMode && (totalRamGb <= 4.5 || cores <= 4) -> 1
+                    config.lowCpuMode -> minOf(2, cores)
+                    else -> cores.coerceIn(2, 4)
                 }
 
                 // Prepare sandboxed WebView with deterministic frame clock.

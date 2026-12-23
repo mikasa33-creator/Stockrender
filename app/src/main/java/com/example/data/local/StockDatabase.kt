@@ -39,8 +39,8 @@ abstract class StockDatabase : RoomDatabase() {
         val BUILT_IN_PRESETS: List<RenderPresetEntity> = listOf(
             RenderPresetEntity(
                 id = "preset_eco_g99",
-                name = "Hemat CPU • Helio G99",
-                description = "Dioptimalkan untuk chipset kelas menengah (Helio G99 / Snapdragon 695): 1080p 24fps H.264 stabil & adem.",
+                name = "Hemat CPU • Universal",
+                description = "Dioptimalkan untuk semua chipset kentang hingga menengah (Unisoc / Helio / Snapdragon): 1080p 24fps H.264 stabil & adem.",
                 resolutionTier = ResolutionTier.FHD_1080.name,
                 aspectTarget = AspectTarget.LANDSCAPE_16_9.name,
                 codec = VideoCodec.H264.name,
