@@ -1,15 +1,15 @@
 # StockRender License Worker
 
-Backend lisensi Gumroad untuk Cloudflare Workers + D1.
+Backend lisensi Gumroad untuk Cloudflare Workers + D1. Worker ini memverifikasi pembelian ke Gumroad di sisi server, mengelola maksimal dua perangkat aktif per lisensi, lalu menerbitkan entitlement bertanda tangan RSA untuk aplikasi Android.
 
 ## Endpoint
 
-- `GET /health`
+- `GET /health` — health check.
 - `POST /activate` — verifikasi Gumroad dan daftarkan perangkat.
-- `POST /validate` — validasi ulang perangkat yang sudah terdaftar.
+- `POST /validate` — validasi perangkat aktif dan terbitkan entitlement baru.
 - `POST /deactivate` — lepaskan slot perangkat secara eksplisit.
 
-Body untuk ketiga endpoint POST:
+Body POST:
 
 ```json
 {
@@ -19,42 +19,102 @@ Body untuk ketiga endpoint POST:
 }
 ```
 
-## Keamanan dan batasan
+## Ketentuan keamanan
 
-- Worker mengirim `increment_uses_count=false` ke Gumroad; penghitung global Gumroad tidak digunakan sebagai pembatas perangkat.
-- Database hanya menyimpan SHA-256 lisensi, bukan lisensi mentah.
-- Dua slot aktif ditegakkan oleh SQLite triggers sehingga aktivasi bersamaan tidak dapat melewati batas.
-- Slot hanya dilepas oleh endpoint deactivate; tidak ada auto-expiry perangkat.
-- Entitlement ditandatangani RSA-SHA256 dan berlaku 14 hari. Android harus memverifikasi tanda tangan dengan public key yang ditanam di aplikasi sebelum fitur Pro diberikan.
-- ID perangkat harus berupa identifier acak stabil yang dibuat dan disimpan aplikasi. Ini bukan bukti perangkat keras; aplikasi yang dimodifikasi masih dapat mencoba meniru ID.
-- Endpoint publik perlu dilindungi Cloudflare WAF/Rate Limiting rules sebelum produksi. CORS bukan autentikasi.
-- Pembatalan langganan tidak langsung dianggap berakhir; akses dicabut saat Gumroad melaporkan subscription ended/failed.
+- Gumroad dipanggil dari Worker dengan `increment_uses_count=false`; penghitung global Gumroad bukan pembatas perangkat.
+- D1 hanya menyimpan SHA-256 dari license key, bukan key mentah.
+- Maksimal dua perangkat aktif ditegakkan oleh SQLite triggers dan D1 batch.
+- Tidak ada auto-expiry perangkat. Slot hanya dilepas melalui `/deactivate` atau ketika lisensi dicabut setelah verifikasi Gumroad gagal.
+- Entitlement ditandatangani RSA PKCS#1 v1.5 + SHA-256 dan berlaku 14 hari. Android memverifikasi signature, produk, hash lisensi, ID perangkat, serta waktu kedaluwarsa.
+- Private key hanya disimpan sebagai Worker Secret. Public key di Android bukan rahasia.
+- ID perangkat berupa UUID acak stabil per instalasi; bukan hardware attestation. Aplikasi yang dimodifikasi masih dapat mencoba meniru ID.
+- CORS bukan autentikasi. Sebelum produksi, aktifkan Cloudflare rate limiting/WAF dan pantau penyalahgunaan endpoint.
+- Permintaan ke Gumroad memiliki timeout 10 detik. Kegagalan layanan tidak otomatis menghapus lisensi; validasi online gagal secara tertutup, sementara entitlement lokal tetap berlaku sampai expiry.
+- Pembatalan langganan tidak langsung dicabut jika masa berbayar masih berjalan; Worker mencabut saat Gumroad melaporkan ended/failed.
 
-## Setup
+## Prasyarat
 
-1. Pastikan D1 bernama `stockrender-licenses` dengan ID pada `wrangler.toml`.
-2. Atur Worker secret `LICENSE_SIGNING_PRIVATE_KEY` menggunakan PEM PKCS#8. Jangan pernah commit private key.
-3. Terapkan schema: `npx wrangler d1 execute stockrender-licenses --remote --file=backend/license-worker/schema.sql`.
-4. Typecheck: `npm install && npm run typecheck`.
-5. Deployment dilakukan terpisah setelah Android client integration dan pengujian end-to-end selesai.
+- Node.js 22 atau lebih baru.
+- Wrangler 4.
+- Akun Cloudflare dengan Workers dan D1 aktif.
+- D1 database bernama `stockrender-licenses` dengan ID yang sudah tercantum di `wrangler.toml`.
+- Gumroad product ID yang benar.
+- Pasangan RSA yang cocok: private key PKCS#8 di Cloudflare, public key yang tertanam di Android.
 
-Buat pasangan kunci lokal:
+## Persiapan satu kali
+
+Jalankan dari root repository:
 
 ```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out license-private.pem
-openssl pkey -in license-private.pem -pubout -out license-public.pem
+npm install
+npx wrangler login
+npx wrangler whoami
+```
+
+Pastikan binding D1 di `wrangler.toml` menunjuk database yang benar. Cek daftar database:
+
+```sh
+npx wrangler d1 list
+```
+
+### 1. Pasang private key sebagai Worker Secret
+
+Buat/gunakan pasangan RSA yang sama dengan public key yang tertanam di Android. Private key dari Termux yang dibuat dengan `openssl genpkey` berformat PKCS#8:
+
+```sh
 npx wrangler secret put LICENSE_SIGNING_PRIVATE_KEY
 ```
 
-Masukkan isi private PEM hanya pada prompt Wrangler lokal. Public key akan dipakai untuk implementasi verifikasi Android.
+Saat prompt muncul, masukkan seluruh isi `license-private.pem` termasuk baris BEGIN/END. Jangan masukkan private key ke file repository, GitHub variable, APK, atau chat. Jangan buat pasangan key baru setelah APK menggunakan public key ini; keduanya harus cocok.
 
-## Android client configuration
+### 2. Terapkan schema D1
 
-- Set `LICENSE_API_URL` to the deployed Worker base URL (for local builds, export it as an environment variable before Gradle; for GitHub Actions, add it as a repository **Variable** named `LICENSE_API_URL`). Do not include a trailing slash.
-- The RSA public key is embedded in `ProLicenseManager.kt`; it is public verification material. Keep the matching private key only in the Worker Secret `LICENSE_SIGNING_PRIVATE_KEY`.
-- The client generates a random UUID per installation and persists it in the license preferences, which are excluded from cloud backup and device transfer. The same ID is sent to all three endpoints.
-- Legacy local Gumroad-only records have no signed entitlement and are intentionally rejected; affected users must activate again once the Worker is configured.
+Perintah ini mengubah database remote. Jalankan hanya setelah memastikan nama dan ID database:
 
-## Status
+```sh
+npx wrangler d1 execute stockrender-licenses --remote --file=backend/license-worker/schema.sql
+```
 
-Android client kini memakai Worker untuk activate/validate/deactivate, memverifikasi entitlement RSA yang terikat ke lisensi dan ID perangkat, serta menyimpan entitlement bersama lisensi di Android Keystore AES-GCM. `LICENSE_API_URL` harus disetel sebagai GitHub Actions Variable dan environment lokal sebelum build. Client menolak lisensi lama yang belum memiliki entitlement bertanda tangan; pengguna perlu aktivasi ulang setelah backend siap. Integrasi belum diuji end-to-end terhadap D1/Worker dan belum dideploy. Jangan anggap siap produksi sebelum seluruh pengujian selesai.
+Schema menggunakan `IF NOT EXISTS`, jadi aman untuk dijalankan ulang pada instalasi yang sama. Jangan menjalankan terhadap database produksi yang berisi tabel dengan struktur berbeda tanpa audit terlebih dahulu.
+
+### 3. Jalankan pemeriksaan sebelum deploy
+
+```sh
+npm run typecheck
+npx wrangler deploy --dry-run
+python3 backend/license-worker/tests/schema_test.py
+```
+
+GitHub Actions juga menjalankan tiga pemeriksaan tersebut pada perubahan Worker.
+
+### 4. Deploy Worker
+
+Setelah secret dan schema siap:
+
+```sh
+npx wrangler deploy
+```
+
+Wrangler akan menampilkan URL Worker, umumnya `https://stockrender-license.<subdomain>.workers.dev`. Uji:
+
+```sh
+curl -i https://<URL-WORKER>/health
+```
+
+Harus mengembalikan HTTP 200 dan JSON `{"ok":true,"service":"stockrender-license"}`.
+
+## Konfigurasi Android
+
+- Set GitHub Actions **Variable** `LICENSE_API_URL` ke URL Worker (tanpa slash di akhir).
+- Untuk build lokal, set environment variable `LICENSE_API_URL` sebelum menjalankan Gradle.
+- `GUMROAD_PRODUCT_ID` tersedia sebagai konfigurasi Worker di `wrangler.toml`; cocokkan dengan product yang sama di Gumroad.
+- Public key RSA sudah ditanam di `ProLicenseManager.kt`. Jangan mengganti private key Worker tanpa memperbarui public key aplikasi dan merilis APK baru.
+- SharedPreferences lisensi dikecualikan dari cloud backup dan device transfer.
+- Pengguna dengan record lisensi lama tanpa entitlement bertanda tangan perlu aktivasi ulang setelah Worker aktif.
+
+## Batasan yang harus dipahami
+
+- Worker/D1 belum diuji end-to-end di akun Cloudflare sampai deployment dan pengujian nyata dilakukan.
+- Batas dua perangkat diuji lokal menggunakan SQLite; CI mengulang pengujian ini. Itu bukan pengganti pengujian D1 remote.
+- Deaktivasi membutuhkan koneksi. Jika offline, aplikasi mempertahankan record lokal dan meminta pengguna mencoba lagi agar slot server tidak tertinggal.
+- Jangan mengaktifkan auto-expiry perangkat tanpa keputusan produk yang eksplisit.

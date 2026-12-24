@@ -88,8 +88,11 @@ async function activate(body: LicenseRequest, env: Env): Promise<Response> {
   const gumroad = await verifyGumroad(input.licenseKey, env);
   if (!gumroad.valid) return json({ error: gumroad.reason, code: "LICENSE_INVALID" }, 403);
 
-  const now = Math.floor(Date.now() / 1000);
+  // Validate/import the signing secret and create the entitlement before touching D1.
+  // A missing or malformed key must never consume a device slot.
   const keyHash = await sha256Hex(input.licenseKey);
+  const entitlement = await createEntitlement(keyHash, input.deviceId, env);
+  const now = Math.floor(Date.now() / 1000);
   const emailMasked = maskEmail(gumroad.email);
 
   // D1 batch is transactional. SQLite triggers enforce the two-device limit
@@ -115,7 +118,6 @@ async function activate(body: LicenseRequest, env: Env): Promise<Response> {
     ).bind(keyHash, input.deviceId, input.deviceName, now, now),
   ]);
 
-  const entitlement = await createEntitlement(keyHash, input.deviceId, env);
   return json({
     ok: true,
     emailMasked,
@@ -145,12 +147,13 @@ async function validate(body: LicenseRequest, env: Env): Promise<Response> {
     return json({ error: gumroad.reason, code: "LICENSE_REVOKED" }, 403);
   }
 
+  // Sign first so a signing-key/configuration error cannot partially update D1.
+  const entitlement = await createEntitlement(keyHash, input.deviceId, env);
   const now = Math.floor(Date.now() / 1000);
   await env.DB.prepare(
     "UPDATE devices SET last_seen_at = ? WHERE license_key_hash = ? AND device_id = ? AND active = 1"
   ).bind(now, keyHash, input.deviceId).run();
 
-  const entitlement = await createEntitlement(keyHash, input.deviceId, env);
   return json({ ok: true, emailMasked: maskEmail(gumroad.email), entitlement });
 }
 
@@ -184,6 +187,7 @@ async function verifyGumroad(
       license_key: licenseKey,
       increment_uses_count: "false",
     }),
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
@@ -254,7 +258,11 @@ async function getSigningKey(env: Env): Promise<CryptoKey> {
         false,
         ["sign"],
       );
-    })();
+    })().catch((error) => {
+      // Do not cache a rejected promise for the lifetime of this Worker isolate.
+      signingKeyPromise = undefined;
+      throw error;
+    });
   }
   return signingKeyPromise;
 }
