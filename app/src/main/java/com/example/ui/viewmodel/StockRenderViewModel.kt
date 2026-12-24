@@ -49,6 +49,7 @@ import java.util.UUID
 enum class AppTab {
     STUDIO,
     UPSCALE,
+    QUALITY,
     PRESETS,
     HISTORY
 }
@@ -196,26 +197,38 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deactivateProLicense() {
         licenseManager.deactivateLocalLicense()
-        // Reset Pro-only selections cleanly to Free defaults
+        enforceFreeLimitsIfNeeded(statusMessage = "Lisensi Pro dilepas. Pengaturan kembali ke mode Gratis.")
+    }
+
+    fun enforceFreeLimitsIfNeeded(statusMessage: String? = null) {
+        if (licenseManager.isPro) return
         _uiState.update { state ->
-            val cfg = state.config
-            val safeRes = if (cfg.resolutionTier == ResolutionTier.UHD_4K) ResolutionTier.FHD_1080 else cfg.resolutionTier
-            val safeFps = if (cfg.frameRate == FrameRateOption.FPS_60) FrameRateOption.FPS_30 else cfg.frameRate
-            val safeBitrate = cfg.bitrateMbps.coerceAtMost(ProLicenseManager.FREE_MAX_BITRATE_MBPS)
-            val safeGrade = if (cfg.colorGrade.isPro) CinemaColorGrade.NONE else cfg.colorGrade
-            val next = cfg.copy(
-                resolutionTier = safeRes,
-                frameRate = safeFps,
-                bitrateMbps = safeBitrate,
-                colorGrade = safeGrade,
-                vignetteEnabled = false
-            )
-            state.copy(
-                config = next,
-                complianceReport = AdobeStockCompliance.evaluateHtml(state.htmlCode, next),
-                statusMessage = "Lisensi Pro dilepas. Pengaturan kembali ke mode Gratis."
-            )
+            val safeConfig = sanitizeConfigForTier(state.config, isPro = false)
+            if (safeConfig == state.config) {
+                if (statusMessage != null) state.copy(statusMessage = statusMessage) else state
+            } else {
+                state.copy(
+                    config = safeConfig,
+                    complianceReport = AdobeStockCompliance.evaluateHtml(state.htmlCode, safeConfig),
+                    statusMessage = statusMessage ?: state.statusMessage
+                )
+            }
         }
+    }
+
+    private fun sanitizeConfigForTier(cfg: RenderConfig, isPro: Boolean): RenderConfig {
+        if (isPro) return cfg
+        val safeRes = if (cfg.resolutionTier == ResolutionTier.UHD_4K) ResolutionTier.FHD_1080 else cfg.resolutionTier
+        val safeFps = if (cfg.frameRate == FrameRateOption.FPS_60) FrameRateOption.FPS_30 else cfg.frameRate
+        val safeBitrate = cfg.bitrateMbps.coerceAtMost(ProLicenseManager.FREE_MAX_BITRATE_MBPS)
+        val safeGrade = if (cfg.colorGrade.isPro) CinemaColorGrade.NONE else cfg.colorGrade
+        return cfg.copy(
+            resolutionTier = safeRes,
+            frameRate = safeFps,
+            bitrateMbps = safeBitrate,
+            colorGrade = safeGrade,
+            vignetteEnabled = false
+        )
     }
 
     fun selectTab(tab: AppTab) {
@@ -617,9 +630,13 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(statusMessage = "Masukkan kode HTML terlebih dahulu.") }
             return
         }
-        val (targetW, targetH) = AdobeStockCompliance.resolveHtmlTargetDimensions(state.config)
-        val totalFrames = state.config.durationSeconds * state.config.frameRate.fps.toInt()
-        val summary = "${targetW}×${targetH} • ${state.config.codec.shortLabel} • ${state.config.frameRate.label} • ${state.config.durationSeconds} dtk"
+        val effectiveConfig = sanitizeConfigForTier(state.config, licenseManager.isPro)
+        if (effectiveConfig != state.config) {
+            enforceFreeLimitsIfNeeded("Fitur Pro tidak aktif. Render dilanjutkan dengan batas mode Gratis.")
+        }
+        val (targetW, targetH) = AdobeStockCompliance.resolveHtmlTargetDimensions(effectiveConfig)
+        val totalFrames = effectiveConfig.durationSeconds * effectiveConfig.frameRate.fps.toInt()
+        val summary = "${targetW}×${targetH} • ${effectiveConfig.codec.shortLabel} • ${effectiveConfig.frameRate.label} • ${effectiveConfig.durationSeconds} dtk"
 
         _uiState.update {
             it.copy(
@@ -638,7 +655,7 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
 
         renderEngine.startRender(
             rawHtml = state.htmlCode,
-            config = state.config,
+            config = effectiveConfig,
             hostWebView = hostWebView,
             callback = object : HtmlRenderCallback {
                 override fun onProgress(
@@ -782,7 +799,8 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun buildBatchCsv(targetJobs: List<RenderJobEntity>): String {
-        return AdobeStockCompliance.buildAdobeStockCsv(targetJobs)
+        val allowedJobs = if (licenseManager.isPro) targetJobs else targetJobs.take(1)
+        return AdobeStockCompliance.buildAdobeStockCsv(allowedJobs)
     }
 
     override fun onCleared() {

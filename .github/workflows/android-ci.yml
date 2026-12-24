@@ -84,6 +84,22 @@ jobs:
             echo "::warning::app/google-services.json not found; Firebase AI features will be unavailable in this APK."
           fi
 
+      - name: Check Gumroad config
+        env:
+          HAS_PRODUCT_ID: ${{ secrets.GUMROAD_PRODUCT_ID != '' }}
+          HAS_CHECKOUT_URL: ${{ secrets.GUMROAD_CHECKOUT_URL != '' }}
+        run: |
+          if [ "$HAS_PRODUCT_ID" = "true" ]; then
+            echo "Using GUMROAD_PRODUCT_ID from GitHub Secrets."
+          else
+            echo "::notice::GUMROAD_PRODUCT_ID secret is empty; using default value from app/build.gradle.kts."
+          fi
+          if [ "$HAS_CHECKOUT_URL" = "true" ]; then
+            echo "Using GUMROAD_CHECKOUT_URL from GitHub Secrets."
+          else
+            echo "::notice::GUMROAD_CHECKOUT_URL secret is empty; using default value from app/build.gradle.kts."
+          fi
+
       - name: Build Debug APK
         env:
           GUMROAD_PRODUCT_ID: ${{ secrets.GUMROAD_PRODUCT_ID }}
@@ -250,7 +266,11 @@ jobs:
             ## StockRender ${{ steps.meta.outputs.tag }}
 
             ### Perubahan Utama
-            - **Aktivasi Lisensi Gumroad Aktif (`v0.1.5`)**: `GUMROAD_PRODUCT_ID` publik sudah terpasang sehingga verifikasi kode lisensi **StockRender Pro** langsung aktif out-of-the-box (tetap bisa dioverride lewat GitHub Secret).
+            - **Perbaikan Diagnostik Firebase AI (`v0.1.9`)**: Penanganan error yang jelas untuk batas output panjang, kuota/HTTP 429, server sibuk, serta HTTP 403 App Check pada APK debug (mengarahkan ke tab Gemini API / ChatGPT dengan API key sendiri bila dijalankan di luar AI Studio).
+            - **QC & Detektor Similar Content (`v0.1.8`)**: Tab **QC** baru untuk memeriksa batch gambar AI secara offline — mendeteksi **Similar Content** antar-batch (otomatis rekomendasikan 1 file **TERBAIK** per kelompok), mengecek resolusi 4 MP+, blur/ketajaman, noise, eksposur, & banding, lengkap dengan **inspeksi zoom 1×–5×** (Gratis maks 3 gambar, **Pro** hingga **30 gambar sekaligus**).
+            - **Link Checkout Gumroad Aktif (`v0.1.7`)**: Tombol **Beli Lisensi di Gumroad** kini langsung aktif menuju halaman checkout resmi (tetap bisa dioverride lewat `.env` atau GitHub Secret).
+            - **Audit & Perbaikan Lisensi Gumroad (`v0.1.6`)**: Aktivasi dua tahap agar kuota perangkat tidak terbuang saat kode salah/refund, pembacaan pesan error HTTP 404 & status langganan lebih jelas, dukungan fallback `.env` untuk konfigurasi Gumroad, serta penguncian fitur Pro berlapis saat render, upscale, dan ekspor CSV.
+            - **Aktivasi Lisensi Gumroad Aktif (`v0.1.5`)**: `GUMROAD_PRODUCT_ID` publik sudah terpasang sehingga verifikasi kode lisensi **StockRender Pro** tetap bisa dioverride lewat GitHub Secret.
             - **StockRender Pro & Fitur Eksklusif**: **Color Grading & Vignette Studio** (4 filter sinematik live di preview & MP4), **4K UHD**, **60 fps**, bitrate hingga **100 Mbps**, **Upscale 4×** & shader **Detail Tajam / Grafis**, serta **Export CSV Batch**.
             - **Termasuk Perbaikan Sebelumnya**: Kolom API Key AI (Gemini & ChatGPT), Upscale Universal (Vulkan 1.2/1.3 & CPU), fix garis hitam Mali AFBC, dan fix blackscreen render MP4.
 

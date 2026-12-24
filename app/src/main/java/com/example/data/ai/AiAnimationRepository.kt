@@ -7,6 +7,7 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -151,6 +152,27 @@ internal fun parseAiPresetJson(rawJson: String, providerLabel: String): Result<A
     }
 }
 
+internal fun mapFirebaseAiError(error: Throwable): String {
+    val raw = error.localizedMessage.orEmpty()
+    val lower = raw.lowercase()
+    return when {
+        error is ResponseStoppedException ->
+            "Output animasi terlalu panjang dan terpotong. Coba gunakan ide yang lebih singkat atau gaya CSS @keyframes."
+        "firebaseapp" in lower || "initializeapp" in lower ->
+            "Firebase AI belum terinisialisasi di APK ini. Pastikan app/google-services.json tersedia saat build."
+        "app check" in lower || "attestation" in lower || Regex("\\b403\\b").containsMatchIn(lower) ->
+            "Verifikasi Firebase App Check ditolak (HTTP 403). Pada APK debug di luar AI Studio, pakai tab Gemini API atau ChatGPT dengan API key sendiri agar langsung berjalan."
+        error is QuotaExceededException || Regex("\\b429\\b").containsMatchIn(lower) || "quota" in lower ->
+            "Kuota Firebase AI sedang penuh (HTTP 429). Tunggu sebentar atau pakai tab Gemini API / ChatGPT."
+        Regex("\\b(?:503|504)\\b").containsMatchIn(lower) || "unavailable" in lower || "overloaded" in lower ->
+            "Server Gemini AI sedang sibuk. Coba beberapa saat lagi."
+        "unable to resolve host" in lower || "unknownhost" in lower ->
+            "Tidak ada koneksi internet untuk menghubungi Gemini AI."
+        raw.isNotBlank() -> raw
+        else -> "Gagal terhubung ke Gemini AI."
+    }
+}
+
 class FirebaseAiAnimationRepository : AiAnimationRepository {
     override val requiresFirebaseSetup: Boolean = false
 
@@ -253,13 +275,7 @@ class FirebaseAiAnimationRepository : AiAnimationRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI animation generation failed", e)
-            val msg = e.localizedMessage.orEmpty()
-            val friendly = if ("FirebaseApp" in msg || "initializeApp" in msg) {
-                "Firebase AI belum terinisialisasi di APK ini. Pastikan file app/google-services.json ada saat build."
-            } else {
-                msg.ifBlank { "Gagal terhubung ke Gemini AI." }
-            }
-            Result.failure(Exception(friendly))
+            Result.failure(Exception(mapFirebaseAiError(e)))
         }
     }
 }

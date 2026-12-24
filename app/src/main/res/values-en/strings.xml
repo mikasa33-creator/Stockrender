@@ -2,8 +2,11 @@
     <string name="app_name">StockRender</string>
     <string name="nav_studio">Studio</string>
     <string name="nav_upscale">Upscale</string>
+    <string name="nav_qc">QC</string>
     <string name="nav_presets">Presets</string>
     <string name="nav_history">History</string>
+    <string name="qc_title">QC &amp; Anti-Similar</string>
+    <string name="qc_tagline">Catch Similar Content &amp; AI quality issues before uploading</string>
     <string name="language">Language</string>
     <string name="language_indonesian">Bahasa Indonesia</string>
     <string name="language_english">English</string>

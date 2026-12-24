@@ -22,10 +22,12 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ import com.example.ui.components.ProLicenseSheet
 import com.example.ui.components.RenderStatusDialog
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PresetsScreen
+import com.example.ui.screens.QualityCheckScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.UpscaleScreen
 import com.example.ui.theme.StockRenderTheme
@@ -71,6 +74,8 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.TallyAmber
 import com.example.ui.theme.TallyAmberContainer
 import com.example.ui.viewmodel.AppTab
+import com.example.ui.viewmodel.QualityCheckUiState
+import com.example.ui.viewmodel.QualityCheckViewModel
 import com.example.ui.viewmodel.StockRenderViewModel
 import com.example.ui.viewmodel.UpscaleUiState
 import com.example.ui.viewmodel.UpscaleViewModel
@@ -99,6 +104,13 @@ private val NAV_DESTINATIONS = listOf(
         selectedIcon = Icons.Rounded.AutoFixHigh,
         unselectedIcon = Icons.Outlined.AutoFixHigh,
         testTag = "nav_upscale"
+    ),
+    NavDestination(
+        tab = AppTab.QUALITY,
+        label = "QC",
+        selectedIcon = Icons.Rounded.VerifiedUser,
+        unselectedIcon = Icons.Outlined.VerifiedUser,
+        testTag = "nav_qc"
     ),
     NavDestination(
         tab = AppTab.PRESETS,
@@ -135,11 +147,13 @@ class MainActivity : AppCompatActivity() {
 @Composable
 private fun StockRenderApp(
     viewModel: StockRenderViewModel = viewModel(),
-    upscaleViewModel: UpscaleViewModel = viewModel()
+    upscaleViewModel: UpscaleViewModel = viewModel(),
+    qualityCheckViewModel: QualityCheckViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val proState by viewModel.proLicenseState.collectAsStateWithLifecycle()
     val upscaleUiState by upscaleViewModel.uiState.collectAsStateWithLifecycle()
+    val qcUiState by qualityCheckViewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val savedTemplates by viewModel.savedTemplates.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
@@ -149,6 +163,7 @@ private fun StockRenderApp(
 
     LaunchedEffect(proState.isPro) {
         if (!proState.isPro) {
+            viewModel.enforceFreeLimitsIfNeeded()
             upscaleViewModel.enforceFreeLimitsIfNeeded()
         }
     }
@@ -214,11 +229,13 @@ private fun StockRenderApp(
                         uiState = uiState,
                         isPro = proState.isPro,
                         upscaleUiState = upscaleUiState,
+                        qcUiState = qcUiState,
                         presets = presets,
                         savedTemplates = savedTemplates,
                         jobs = jobs,
                         viewModel = viewModel,
                         upscaleViewModel = upscaleViewModel,
+                        qualityCheckViewModel = qualityCheckViewModel,
                         onShowMessage = { msg ->
                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -266,11 +283,13 @@ private fun StockRenderApp(
                     uiState = uiState,
                     isPro = proState.isPro,
                     upscaleUiState = upscaleUiState,
+                    qcUiState = qcUiState,
                     presets = presets,
                     savedTemplates = savedTemplates,
                     jobs = jobs,
                     viewModel = viewModel,
                     upscaleViewModel = upscaleViewModel,
+                    qualityCheckViewModel = qualityCheckViewModel,
                     onShowMessage = { msg ->
                         coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                     },
@@ -330,6 +349,7 @@ private fun StockRenderApp(
 private fun navLabel(tab: AppTab): String = when (tab) {
     AppTab.STUDIO -> stringResource(R.string.nav_studio)
     AppTab.UPSCALE -> stringResource(R.string.nav_upscale)
+    AppTab.QUALITY -> stringResource(R.string.nav_qc)
     AppTab.PRESETS -> stringResource(R.string.nav_presets)
     AppTab.HISTORY -> stringResource(R.string.nav_history)
 }
@@ -364,11 +384,13 @@ private fun AppTabContent(
     uiState: com.example.ui.viewmodel.StudioUiState,
     isPro: Boolean,
     upscaleUiState: UpscaleUiState,
+    qcUiState: QualityCheckUiState,
     presets: List<com.example.data.local.RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
     jobs: List<com.example.data.local.RenderJobEntity>,
     viewModel: StockRenderViewModel,
     upscaleViewModel: UpscaleViewModel,
+    qualityCheckViewModel: QualityCheckViewModel,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -386,6 +408,13 @@ private fun AppTabContent(
                     uiState = upscaleUiState,
                     isPro = isPro,
                     viewModel = upscaleViewModel,
+                    onRequirePro = { reason -> viewModel.openProSheet(reason) },
+                    onShowMessage = onShowMessage
+                )
+                AppTab.QUALITY -> QualityCheckScreen(
+                    uiState = qcUiState,
+                    isPro = isPro,
+                    viewModel = qualityCheckViewModel,
                     onRequirePro = { reason -> viewModel.openProSheet(reason) },
                     onShowMessage = onShowMessage
                 )

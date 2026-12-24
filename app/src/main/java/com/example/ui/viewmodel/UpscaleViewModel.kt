@@ -145,6 +145,22 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val safeFactor = if (!licenseManager.isPro && current.factor == UpscaleFactor.X4) {
+            UpscaleFactor.X2
+        } else {
+            current.factor
+        }
+        val safeProfile = if (!licenseManager.isPro &&
+            (current.profile == UpscaleProfile.DIGITAL_ART || current.profile == UpscaleProfile.ULTRA_SHARP)
+        ) {
+            UpscaleProfile.PHOTO
+        } else {
+            current.profile
+        }
+        if (safeFactor != current.factor || safeProfile != current.profile) {
+            enforceFreeLimitsIfNeeded()
+        }
+
         upscaleJob?.cancel()
         _uiState.update {
             it.copy(
@@ -159,8 +175,8 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                 val res = GpuImageUpscaler.upscale(
                     context = getApplication(),
                     source = src,
-                    factor = current.factor,
-                    profile = current.profile,
+                    factor = safeFactor,
+                    profile = safeProfile,
                     lowCpuMode = current.lowCpuMode,
                     engineMode = current.engineMode,
                     onProgress = { pct, label ->

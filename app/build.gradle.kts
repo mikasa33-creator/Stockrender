@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,12 +17,27 @@ android {
     applicationId = "com.aistudio.stockrender.vxkmpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 6
-    versionName = "0.1.5"
+    versionCode = 10
+    versionName = "0.1.9"
 
-    val gumroadProductId = (System.getenv("GUMROAD_PRODUCT_ID").takeUnless { it.isNullOrBlank() }
-        ?: "yV33vO9l-qWjzBmqvlBFXg==").replace("\"", "")
-    val gumroadCheckoutUrl = (System.getenv("GUMROAD_CHECKOUT_URL") ?: "").replace("\"", "")
+    val dotEnvProps = Properties().apply {
+      val envFile = rootProject.file(".env")
+      if (envFile.isFile) {
+        envFile.inputStream().use { load(it) }
+      }
+    }
+    fun readConfigValue(key: String, default: String = ""): String {
+      val fromEnv = System.getenv(key)?.trim().orEmpty()
+      val fromFile = dotEnvProps.getProperty(key)?.trim().orEmpty()
+      return fromEnv.ifBlank { fromFile }.ifBlank { default }
+    }
+    fun escapeJavaString(value: String): String =
+      value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    val gumroadProductId = escapeJavaString(readConfigValue("GUMROAD_PRODUCT_ID", "yV33vO9l-qWjzBmqvlBFXg=="))
+    val gumroadCheckoutUrl = escapeJavaString(
+      readConfigValue("GUMROAD_CHECKOUT_URL", "https://aeckerman.gumroad.com/l/vhazi?wanted=true")
+    )
     buildConfigField("String", "GUMROAD_PRODUCT_ID", "\"$gumroadProductId\"")
     buildConfigField("String", "GUMROAD_CHECKOUT_URL", "\"$gumroadCheckoutUrl\"")
 

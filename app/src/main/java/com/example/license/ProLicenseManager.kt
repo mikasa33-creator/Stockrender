@@ -111,31 +111,46 @@ class ProLicenseManager private constructor(context: Context) {
         }
 
         val outcome = withContext(Dispatchers.IO) {
+            // Step 1: verify without incrementing uses so invalid, refunded, or maxed keys never waste a slot.
+            val precheck = verifyWithGumroad(
+                licenseKey = cleanedKey,
+                productId = productId,
+                incrementUses = false,
+                enforceMaxUsesBeforeIncrement = true
+            )
+            if (precheck.isFailure) return@withContext precheck
+
+            // Step 2: valid & under device limit — record this activation on Gumroad.
             verifyWithGumroad(
                 licenseKey = cleanedKey,
                 productId = productId,
-                incrementUses = true
+                incrementUses = true,
+                enforceMaxUsesBeforeIncrement = false
             )
         }
 
         return outcome.fold(
             onSuccess = { verified ->
-                val saved = saveEncryptedRecord(
-                    StoredLicenseRecord(
-                        licenseKey = cleanedKey,
-                        productId = productId,
-                        emailMasked = maskEmail(verified.email),
-                        verifiedAtMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                val maskedEmail = maskEmail(verified.email)
+                val saved = withContext(Dispatchers.IO) {
+                    saveEncryptedRecord(
+                        StoredLicenseRecord(
+                            licenseKey = cleanedKey,
+                            productId = productId,
+                            emailMasked = maskedEmail,
+                            verifiedAtMs = now
+                        )
                     )
-                )
+                }
                 if (saved.isSuccess) {
                     _state.update {
                         it.copy(
                             isPro = true,
                             isVerifying = false,
-                            emailMasked = maskEmail(verified.email),
+                            emailMasked = maskedEmail,
                             keyMasked = maskKey(cleanedKey),
-                            lastVerifiedMs = System.currentTimeMillis(),
+                            lastVerifiedMs = now,
                             feedbackMessage = "StockRender Pro berhasil diaktifkan!",
                             feedbackIsError = false
                         )
@@ -182,7 +197,10 @@ class ProLicenseManager private constructor(context: Context) {
             return
         }
         if (productId.isBlank() || record.productId != productId) {
-            clearStoredLicense()
+            clearStoredLicense(
+                message = "ID produk berubah di versi ini. Silakan aktifkan ulang lisensi Pro Anda.",
+                isError = true
+            )
             return
         }
 
@@ -194,23 +212,27 @@ class ProLicenseManager private constructor(context: Context) {
             verifyWithGumroad(
                 licenseKey = record.licenseKey,
                 productId = productId,
-                incrementUses = false
+                incrementUses = false,
+                enforceMaxUsesBeforeIncrement = false
             )
         }
 
         outcome.onSuccess { verified ->
             val now = System.currentTimeMillis()
-            saveEncryptedRecord(
-                record.copy(
-                    emailMasked = maskEmail(verified.email).ifBlank { record.emailMasked },
-                    verifiedAtMs = now
+            val maskedEmail = maskEmail(verified.email).ifBlank { record.emailMasked }
+            withContext(Dispatchers.IO) {
+                saveEncryptedRecord(
+                    record.copy(
+                        emailMasked = maskedEmail,
+                        verifiedAtMs = now
+                    )
                 )
-            )
+            }
             _state.update {
                 it.copy(
                     isPro = true,
                     isVerifying = false,
-                    emailMasked = maskEmail(verified.email).ifBlank { record.emailMasked },
+                    emailMasked = maskedEmail,
                     lastVerifiedMs = now,
                     feedbackMessage = if (showFeedback) "Lisensi Pro masih aktif & terverifikasi." else it.feedbackMessage,
                     feedbackIsError = false
@@ -220,7 +242,8 @@ class ProLicenseManager private constructor(context: Context) {
             val isExplicitRevocation = err is LicenseRevokedException
             if (isExplicitRevocation) {
                 clearStoredLicense(
-                    message = err.localizedMessage ?: "Lisensi Pro sudah tidak aktif."
+                    message = err.localizedMessage ?: "Lisensi Pro sudah tidak aktif.",
+                    isError = true
                 )
             } else if (showFeedback) {
                 _state.update {
@@ -240,7 +263,7 @@ class ProLicenseManager private constructor(context: Context) {
         clearStoredLicense(message = "Lisensi Pro dilepas dari perangkat ini.")
     }
 
-    private fun clearStoredLicense(message: String? = null) {
+    private fun clearStoredLicense(message: String? = null, isError: Boolean = false) {
         prefs.edit().remove(KEY_ENCRYPTED_RECORD).apply()
         _state.update {
             it.copy(
@@ -250,7 +273,7 @@ class ProLicenseManager private constructor(context: Context) {
                 keyMasked = "",
                 lastVerifiedMs = 0L,
                 feedbackMessage = message,
-                feedbackIsError = false
+                feedbackIsError = isError
             )
         }
     }
@@ -258,7 +281,8 @@ class ProLicenseManager private constructor(context: Context) {
     private fun verifyWithGumroad(
         licenseKey: String,
         productId: String,
-        incrementUses: Boolean
+        incrementUses: Boolean,
+        enforceMaxUsesBeforeIncrement: Boolean
     ): Result<VerifiedLicense> {
         var connection: HttpsURLConnection? = null
         return try {
@@ -300,34 +324,11 @@ class ProLicenseManager private constructor(context: Context) {
                 acc.toString()
             }.orEmpty()
 
-            if (code == 404) {
-                return Result.failure(LicenseRevokedException("Kode lisensi tidak ditemukan untuk produk ini."))
-            }
-            if (code !in 200..299) {
-                return Result.failure(Exception("Server lisensi mengembalikan HTTP $code. Coba lagi nanti."))
-            }
-
-            val json = JSONObject(body)
-            val success = json.optBoolean("success", false)
-            if (!success) {
-                return Result.failure(LicenseRevokedException("Kode lisensi tidak valid atau sudah dinonaktifkan."))
-            }
-            val purchase = json.optJSONObject("purchase")
-                ?: return Result.failure(LicenseRevokedException("Data pembelian lisensi tidak lengkap."))
-
-            if (purchase.optBoolean("refunded", false)) {
-                return Result.failure(LicenseRevokedException("Lisensi ini telah di-refund dan tidak lagi aktif."))
-            }
-            if (purchase.optBoolean("chargebacked", false) || purchase.optBoolean("disputed", false)) {
-                return Result.failure(LicenseRevokedException("Lisensi ini sedang dalam sengketa atau dibatalkan."))
-            }
-            val uses = json.optInt("uses", 0)
-            if (incrementUses && uses > MAX_DEVICE_USES_HINT) {
-                return Result.failure(LicenseRevokedException("Batas aktivasi perangkat untuk lisensi ini telah tercapai."))
-            }
-
-            val email = purchase.optString("email", "").trim()
-            Result.success(VerifiedLicense(email = email, uses = uses))
+            parseVerifyResponse(
+                httpCode = code,
+                body = body,
+                enforceMaxUsesBeforeIncrement = enforceMaxUsesBeforeIncrement
+            )
         } catch (_: SocketTimeoutException) {
             Result.failure(Exception("Waktu tunggu habis saat menghubungi server lisensi."))
         } catch (_: UnknownHostException) {
@@ -359,7 +360,8 @@ class ProLicenseManager private constructor(context: Context) {
         System.arraycopy(iv, 0, payload, 1, iv.size)
         System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        prefs.edit().putString(KEY_ENCRYPTED_RECORD, encoded).apply()
+        val committed = prefs.edit().putString(KEY_ENCRYPTED_RECORD, encoded).commit()
+        check(committed) { "SharedPreferences commit returned false" }
     }
 
     private fun readEncryptedRecord(): StoredLicenseRecord? {
@@ -408,12 +410,12 @@ class ProLicenseManager private constructor(context: Context) {
         val verifiedAtMs: Long
     )
 
-    private data class VerifiedLicense(
+    internal data class VerifiedLicense(
         val email: String,
         val uses: Int
     )
 
-    private class LicenseRevokedException(message: String) : Exception(message)
+    internal class LicenseRevokedException(message: String) : Exception(message)
 
     companion object {
         const val PREFS_NAME = "stockrender_pro_license"
@@ -427,7 +429,7 @@ class ProLicenseManager private constructor(context: Context) {
         private const val READ_TIMEOUT_MS = 25_000
         private const val MAX_RESPONSE_CHARS = 64 * 1024
         private const val OFFLINE_GRACE_MS = 14L * 24L * 60L * 60L * 1000L
-        private const val MAX_DEVICE_USES_HINT = 5
+        internal const val MAX_DEVICE_USES_HINT = 5
 
         const val FREE_MAX_BITRATE_MBPS = 35
         const val PRO_MAX_BITRATE_MBPS = 100
@@ -439,6 +441,59 @@ class ProLicenseManager private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: ProLicenseManager(context.applicationContext).also { instance = it }
             }
+
+        internal fun parseVerifyResponse(
+            httpCode: Int,
+            body: String,
+            enforceMaxUsesBeforeIncrement: Boolean
+        ): Result<VerifiedLicense> {
+            val apiMessage = runCatching {
+                JSONObject(body).optString("message", "").trim()
+            }.getOrDefault("")
+
+            if (httpCode == 404) {
+                val friendly = if (apiMessage.contains("provided product", ignoreCase = true)) {
+                    "Kode lisensi tidak cocok dengan produk ini. Pastikan kode berasal dari produk Gumroad yang sama & berstatus published."
+                } else {
+                    "Kode lisensi tidak ditemukan untuk produk ini."
+                }
+                return Result.failure(LicenseRevokedException(friendly))
+            }
+            if (httpCode !in 200..299) {
+                return Result.failure(Exception("Server lisensi mengembalikan HTTP $httpCode. Coba lagi nanti."))
+            }
+
+            val json = JSONObject(body)
+            if (!json.optBoolean("success", false)) {
+                return Result.failure(LicenseRevokedException("Kode lisensi tidak valid atau sudah dinonaktifkan."))
+            }
+            val purchase = json.optJSONObject("purchase")
+                ?: return Result.failure(LicenseRevokedException("Data pembelian lisensi tidak lengkap."))
+
+            if (purchase.optBoolean("refunded", false)) {
+                return Result.failure(LicenseRevokedException("Lisensi ini telah di-refund dan tidak lagi aktif."))
+            }
+            if (purchase.optBoolean("chargebacked", false) || purchase.optBoolean("disputed", false)) {
+                return Result.failure(LicenseRevokedException("Lisensi ini sedang dalam sengketa atau dibatalkan."))
+            }
+            val subEnded = purchase.optString("subscription_ended_at", "").trim()
+            val subFailed = purchase.optString("subscription_failed_at", "").trim()
+            if ((subEnded.isNotEmpty() && !subEnded.equals("null", ignoreCase = true)) ||
+                (subFailed.isNotEmpty() && !subFailed.equals("null", ignoreCase = true))
+            ) {
+                return Result.failure(LicenseRevokedException("Langganan lisensi Pro ini sudah berakhir atau gagal diperpanjang."))
+            }
+
+            val uses = json.optInt("uses", 0)
+            if (enforceMaxUsesBeforeIncrement && uses >= MAX_DEVICE_USES_HINT) {
+                return Result.failure(
+                    LicenseRevokedException("Batas aktivasi perangkat ($MAX_DEVICE_USES_HINT) untuk lisensi ini telah tercapai.")
+                )
+            }
+
+            val email = purchase.optString("email", "").trim()
+            return Result.success(VerifiedLicense(email = email, uses = uses))
+        }
 
         internal fun maskKey(raw: String): String {
             val trimmed = raw.trim()

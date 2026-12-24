@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -194,6 +195,11 @@ fun ProLicenseSheet(
                         detail = "Membuka perbesaran 4× serta profil Detail Tajam & Grafis/Vektor."
                     )
                     ProFeatureRow(
+                        icon = Icons.Rounded.VerifiedUser,
+                        title = "QC & Detektor Similar Content (30 Gambar)",
+                        detail = "Saring kemiripan visual antar-batch, pilih 1 terbaik otomatis, plus cek blur, noise, eksposur & banding (Gratis maks 3 gambar)."
+                    )
+                    ProFeatureRow(
                         icon = Icons.Rounded.Description,
                         title = "Export CSV Adobe Stock Batch",
                         detail = "Ekspor semua riwayat render sekaligus ke 1 file CSV siap unggah."
@@ -301,7 +307,7 @@ fun ProLicenseSheet(
                 // Activation input
                 OutlinedTextField(
                     value = licenseInput,
-                    onValueChange = { licenseInput = it.trimStart() },
+                    onValueChange = { licenseInput = it.replace(Regex("\\s+"), "") },
                     label = { Text("Kode Lisensi Gumroad") },
                     placeholder = { Text("XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX") },
                     singleLine = true,
