@@ -66,7 +66,7 @@ export default {
       }
     } catch (error) {
       if (error instanceof SyntaxError) return json({ error: "JSON request tidak valid." }, 400);
-      if (error instanceof Error && error.message === "DEVICE_LIMIT") {
+      if (error instanceof Error && error.message.includes("DEVICE_LIMIT")) {
         return json({
           error: "Batas 2 perangkat aktif sudah tercapai. Nonaktifkan perangkat lama terlebih dahulu.",
           code: "DEVICE_LIMIT",
@@ -271,9 +271,9 @@ function validateInput(body: LicenseRequest): { licenseKey: string; deviceId: st
 }
 
 async function readRequest(request: Request): Promise<LicenseRequest> {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (contentLength > 4096) throw new Error("Request too large");
-  const body = await request.json() as LicenseRequest;
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).byteLength > 4096) throw new Error("Request too large");
+  const body = JSON.parse(raw) as LicenseRequest;
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new SyntaxError("Invalid JSON");
   return body;
 }

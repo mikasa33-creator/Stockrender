@@ -23,15 +23,15 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS idx_devices_license_active
   ON devices (license_key_hash, active);
 
--- Enforce the two-device limit inside SQLite itself. D1 serializes writes;
--- these triggers also protect against future code paths that bypass Worker checks.
 CREATE TRIGGER IF NOT EXISTS enforce_two_active_devices_insert
 BEFORE INSERT ON devices
 WHEN NEW.active = 1
 BEGIN
   SELECT CASE WHEN (
     SELECT COUNT(*) FROM devices
-    WHERE license_key_hash = NEW.license_key_hash AND active = 1
+    WHERE license_key_hash = NEW.license_key_hash
+      AND active = 1
+      AND device_id <> NEW.device_id
   ) >= 2 THEN RAISE(ABORT, 'DEVICE_LIMIT') END;
 END;
 
