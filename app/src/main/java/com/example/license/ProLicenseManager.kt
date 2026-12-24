@@ -13,10 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
-import java.net.SocketTimeoutException
 import java.net.URL
-import java.net.URLEncoder
-import java.net.UnknownHostException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -260,92 +257,6 @@ class ProLicenseManager private constructor(context: Context) {
         }
     }
 
-    private fun verifyWithGumroad(
-        licenseKey: String,
-        productId: String,
-        incrementUses: Boolean
-    ): Result<VerifiedLicense> {
-        var connection: HttpsURLConnection? = null
-        return try {
-            val url = URL(GUMROAD_VERIFY_ENDPOINT)
-            connection = (url.openConnection() as HttpsURLConnection).apply {
-                requestMethod = "POST"
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                doOutput = true
-                useCaches = false
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
-            }
-
-            val encodedProduct = URLEncoder.encode(productId, "UTF-8")
-            val encodedKey = URLEncoder.encode(licenseKey, "UTF-8")
-            val formBody = "product_id=$encodedProduct&license_key=$encodedKey&increment_uses_count=$incrementUses"
-            val bytes = formBody.toByteArray(Charsets.UTF_8)
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { out ->
-                out.write(bytes)
-                out.flush()
-            }
-
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                val buffer = CharArray(2048)
-                val acc = StringBuilder()
-                var total = 0
-                while (true) {
-                    val read = reader.read(buffer)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_RESPONSE_CHARS) throw IOException("Respons terlalu besar.")
-                    acc.append(buffer, 0, read)
-                }
-                acc.toString()
-            }.orEmpty()
-
-            if (code == 404) {
-                return Result.failure(LicenseRevokedException("Kode lisensi tidak ditemukan untuk produk ini."))
-            }
-            if (code !in 200..299) {
-                return Result.failure(Exception("Server lisensi mengembalikan HTTP $code. Coba lagi nanti."))
-            }
-
-            val json = JSONObject(body)
-            val success = json.optBoolean("success", false)
-            if (!success) {
-                return Result.failure(LicenseRevokedException("Kode lisensi tidak valid atau sudah dinonaktifkan."))
-            }
-            val purchase = json.optJSONObject("purchase")
-                ?: return Result.failure(LicenseRevokedException("Data pembelian lisensi tidak lengkap."))
-
-            if (purchase.optBoolean("refunded", false)) {
-                return Result.failure(LicenseRevokedException("Lisensi ini telah di-refund dan tidak lagi aktif."))
-            }
-            if (purchase.optBoolean("chargebacked", false) || purchase.optBoolean("disputed", false)) {
-                return Result.failure(LicenseRevokedException("Lisensi ini sedang dalam sengketa atau dibatalkan."))
-            }
-            val uses = json.optInt("uses", 0)
-            if (incrementUses && uses > MAX_DEVICE_USES_HINT) {
-                return Result.failure(LicenseRevokedException("Batas aktivasi perangkat untuk lisensi ini telah tercapai."))
-            }
-
-            val email = purchase.optString("email", "").trim()
-            Result.success(VerifiedLicense(email = email, uses = uses))
-        } catch (_: SocketTimeoutException) {
-            Result.failure(Exception("Waktu tunggu habis saat menghubungi server lisensi."))
-        } catch (_: UnknownHostException) {
-            Result.failure(Exception("Tidak ada koneksi internet untuk memverifikasi lisensi."))
-        } catch (_: IOException) {
-            Result.failure(Exception("Gagal terhubung ke server lisensi Gumroad."))
-        } catch (_: Exception) {
-            Result.failure(Exception("Gagal memproses respons dari server lisensi."))
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
     private fun saveEncryptedRecord(record: StoredLicenseRecord): Result<Unit> = runCatching {
         val json = JSONObject()
             .put("licenseKey", record.licenseKey)
@@ -414,7 +325,19 @@ class ProLicenseManager private constructor(context: Context) {
             connection.outputStream.use { it.write(body) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(MAX_RESPONSE_CHARS) }.orEmpty()
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val buffer = CharArray(2048)
+                val result = StringBuilder()
+                var total = 0
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count <= 0) break
+                    total += count
+                    if (total > MAX_RESPONSE_CHARS) throw IOException("Respons server terlalu besar.")
+                    result.append(buffer, 0, count)
+                }
+                result.toString()
+            }.orEmpty()
             if (code == 403 || code == 404) throw LicenseRevokedException(
                 runCatching { JSONObject(text).optString("error") }.getOrDefault("Lisensi tidak aktif atau perangkat belum terdaftar.")
             )
@@ -476,7 +399,6 @@ class ProLicenseManager private constructor(context: Context) {
     )
 
     private data class ActivatedLicense(val entitlement: String, val emailMasked: String, val expiresAtSec: Long)
-    private data class VerifiedLicense(val email: String, val uses: Int)
 
     private class LicenseRevokedException(message: String) : Exception(message)
 
@@ -497,11 +419,9 @@ rwIDAQAB
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
-        private const val GUMROAD_VERIFY_ENDPOINT = "https://api.gumroad.com/v2/licenses/verify"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 25_000
         private const val MAX_RESPONSE_CHARS = 64 * 1024
-        private const val OFFLINE_GRACE_MS = 14L * 24L * 60L * 60L * 1000L
 
         const val FREE_MAX_BITRATE_MBPS = 35
         const val PRO_MAX_BITRATE_MBPS = 100
