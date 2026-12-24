@@ -22,10 +22,8 @@ android {
     val gumroadProductId = (System.getenv("GUMROAD_PRODUCT_ID").takeUnless { it.isNullOrBlank() }
         ?: "yV33vO9l-qWjzBmqvlBFXg==").replace("\"", "")
     val gumroadCheckoutUrl = (System.getenv("GUMROAD_CHECKOUT_URL") ?: "").replace("\"", "")
-    val licenseApiUrl = (System.getenv("LICENSE_API_URL") ?: "").trim().replace("\"", "")
     buildConfigField("String", "GUMROAD_PRODUCT_ID", "\"$gumroadProductId\"")
     buildConfigField("String", "GUMROAD_CHECKOUT_URL", "\"$gumroadCheckoutUrl\"")
-    buildConfigField("String", "LICENSE_API_URL", "\"$licenseApiUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -86,7 +84,6 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("GUMROAD_PRODUCT_ID")
   ignoreList.add("GUMROAD_CHECKOUT_URL")
-  ignoreList.add("LICENSE_API_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

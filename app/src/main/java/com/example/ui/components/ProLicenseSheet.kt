@@ -394,7 +394,7 @@ fun ProLicenseSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Catatan build: GUMROAD_PRODUCT_ID, GUMROAD_CHECKOUT_URL, atau LICENSE_API_URL belum dikonfigurasi untuk build ini.",
+                            text = "Catatan build: GUMROAD_PRODUCT_ID dan GUMROAD_CHECKOUT_URL belum diisi di .env / Secrets. Setelah daftar Gumroad, masukkan ID produk agar aktivasi & tombol beli aktif.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(10.dp)
@@ -413,7 +413,7 @@ fun ProLicenseSheet(
             }
 
             Text(
-                text = "Lisensi diverifikasi melalui server StockRender dan Gumroad, entitlement ditandatangani RSA, serta data lisensi disimpan terenkripsi di perangkat.",
+                text = "Lisensi divalidasi langsung lewat HTTPS ke Gumroad, disimpan terenkripsi di perangkat (tidak ikut backup), dan dilindungi lisensi tertutup.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

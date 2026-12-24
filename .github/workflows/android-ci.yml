@@ -2,7 +2,7 @@ name: Android CI & APK Build
 
 on:
   push:
-    branches: [ main, master, feat/cloudflare-license-backend ]
+    branches: [ main, master ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
@@ -88,7 +88,6 @@ jobs:
         env:
           GUMROAD_PRODUCT_ID: ${{ secrets.GUMROAD_PRODUCT_ID }}
           GUMROAD_CHECKOUT_URL: ${{ secrets.GUMROAD_CHECKOUT_URL }}
-          LICENSE_API_URL: ${{ vars.LICENSE_API_URL }}
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x gradlew
