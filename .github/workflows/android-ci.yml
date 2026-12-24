@@ -2,7 +2,7 @@ name: Android CI & APK Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feat/cloudflare-license-backend ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]

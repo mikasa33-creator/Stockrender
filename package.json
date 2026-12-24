@@ -6,7 +6,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev"
+    "dev": "wrangler dev",
+    "test:schema": "python3 backend/license-worker/tests/schema_test.py",
+    "check": "npm run typecheck && npx wrangler deploy --dry-run && npm run test:schema"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20261224.0",

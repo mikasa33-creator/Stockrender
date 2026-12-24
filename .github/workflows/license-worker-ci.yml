@@ -35,7 +35,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
       - name: Install Worker dependencies
         run: npm install --no-audit --no-fund
       - name: TypeScript typecheck
@@ -43,4 +42,4 @@ jobs:
       - name: Wrangler production bundle dry-run
         run: npx wrangler deploy --dry-run
       - name: Test D1 schema invariants with SQLite
-        run: python3 backend/license-worker/tests/schema_test.py
+        run: npm run test:schema
