@@ -52,6 +52,14 @@ class ProLicenseManager private constructor(context: Context) {
         .getOrDefault("")
         .takeIf { it.startsWith("https://", ignoreCase = true) }
         .orEmpty()
+    private val licenseApiUrl: String = runCatching { BuildConfig.LICENSE_API_URL.trim().trimEnd('/') }
+        .getOrDefault("")
+        .takeIf { it.startsWith("https://", ignoreCase = true) }
+        .orEmpty()
+    private val deviceId: String by lazy {
+        prefs.getString(KEY_DEVICE_ID, null)?.takeIf { it.length in 16..128 }
+            ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
+    }
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<ProLicenseState> = _state.asStateFlow()
@@ -62,12 +70,12 @@ class ProLicenseManager private constructor(context: Context) {
     private fun loadInitialState(): ProLicenseState {
         val record = readEncryptedRecord()
         val now = System.currentTimeMillis()
-        val configured = productId.isNotBlank()
-        val validOffline = configured &&
-            record != null &&
-            record.productId == productId &&
-            record.licenseKey.isNotBlank() &&
-            (now - record.verifiedAtMs) in 0..OFFLINE_GRACE_MS
+        val configured = productId.isNotBlank() && licenseApiUrl.isNotBlank()
+        val validOffline = configured && record != null &&
+            record.productId == productId && record.licenseKey.isNotBlank() &&
+            record.deviceId == deviceId &&
+            verifyEntitlement(record.entitlement, record.licenseKey, record.deviceId)
+                ?.optLong("expiresAt", 0L)?.let { it > now / 1000L } == true
 
         return ProLicenseState(
             isPro = validOffline,
@@ -88,7 +96,7 @@ class ProLicenseManager private constructor(context: Context) {
         if (productId.isBlank()) {
             _state.update {
                 it.copy(
-                    feedbackMessage = "ID produk Gumroad belum diatur di build ini. Isi GUMROAD_PRODUCT_ID saat build APK.",
+                    feedbackMessage = "Konfigurasi lisensi belum lengkap. Isi GUMROAD_PRODUCT_ID dan LICENSE_API_URL saat build APK.",
                     feedbackIsError = true
                 )
             }
@@ -111,11 +119,15 @@ class ProLicenseManager private constructor(context: Context) {
         }
 
         val outcome = withContext(Dispatchers.IO) {
-            verifyWithGumroad(
-                licenseKey = cleanedKey,
-                productId = productId,
-                incrementUses = true
-            )
+            runCatching {
+                val response = postLicenseRequest("/activate", cleanedKey, deviceId)
+                val token = response.getString("entitlement")
+                val payload = verifyEntitlement(token, cleanedKey, deviceId)
+                    ?: throw LicenseRevokedException("Tanda tangan lisensi dari server tidak valid.")
+                val expiry = payload.optLong("expiresAt", 0L)
+                if (expiry <= System.currentTimeMillis() / 1000L) throw LicenseRevokedException("Entitlement sudah kedaluwarsa.")
+                ActivatedLicense(token, response.optString("emailMasked", ""), expiry)
+            }
         }
 
         return outcome.fold(
@@ -124,8 +136,11 @@ class ProLicenseManager private constructor(context: Context) {
                     StoredLicenseRecord(
                         licenseKey = cleanedKey,
                         productId = productId,
-                        emailMasked = maskEmail(verified.email),
-                        verifiedAtMs = System.currentTimeMillis()
+                        emailMasked = verified.emailMasked,
+                        verifiedAtMs = System.currentTimeMillis(),
+                        deviceId = deviceId,
+                        entitlement = verified.entitlement,
+                        expiresAtSec = verified.expiresAtSec
                     )
                 )
                 if (saved.isSuccess) {
@@ -133,7 +148,7 @@ class ProLicenseManager private constructor(context: Context) {
                         it.copy(
                             isPro = true,
                             isVerifying = false,
-                            emailMasked = maskEmail(verified.email),
+                            emailMasked = verified.emailMasked,
                             keyMasked = maskKey(cleanedKey),
                             lastVerifiedMs = System.currentTimeMillis(),
                             feedbackMessage = "StockRender Pro berhasil diaktifkan!",
@@ -171,73 +186,63 @@ class ProLicenseManager private constructor(context: Context) {
      */
     suspend fun revalidateStoredLicense(showFeedback: Boolean = false) {
         val record = readEncryptedRecord() ?: run {
-            if (showFeedback) {
-                _state.update {
-                    it.copy(
-                        feedbackMessage = "Belum ada lisensi tersimpan.",
-                        feedbackIsError = true
-                    )
-                }
-            }
+            if (showFeedback) _state.update { it.copy(feedbackMessage = "Belum ada lisensi tersimpan.", feedbackIsError = true) }
             return
         }
-        if (productId.isBlank() || record.productId != productId) {
-            clearStoredLicense()
+        if (productId.isBlank() || licenseApiUrl.isBlank() || record.productId != productId || record.deviceId != deviceId) {
+            clearStoredLicense(message = "Lisensi perlu diaktifkan ulang pada konfigurasi backend ini.")
             return
         }
-
-        if (showFeedback) {
-            _state.update { it.copy(isVerifying = true, feedbackMessage = null) }
-        }
-
+        if (showFeedback) _state.update { it.copy(isVerifying = true, feedbackMessage = null) }
         val outcome = withContext(Dispatchers.IO) {
-            verifyWithGumroad(
-                licenseKey = record.licenseKey,
-                productId = productId,
-                incrementUses = false
-            )
-        }
-
-        outcome.onSuccess { verified ->
-            val now = System.currentTimeMillis()
-            saveEncryptedRecord(
-                record.copy(
-                    emailMasked = maskEmail(verified.email).ifBlank { record.emailMasked },
-                    verifiedAtMs = now
-                )
-            )
-            _state.update {
-                it.copy(
-                    isPro = true,
-                    isVerifying = false,
-                    emailMasked = maskEmail(verified.email).ifBlank { record.emailMasked },
-                    lastVerifiedMs = now,
-                    feedbackMessage = if (showFeedback) "Lisensi Pro masih aktif & terverifikasi." else it.feedbackMessage,
-                    feedbackIsError = false
-                )
+            runCatching {
+                val response = postLicenseRequest("/validate", record.licenseKey, deviceId)
+                val token = response.getString("entitlement")
+                val payload = verifyEntitlement(token, record.licenseKey, deviceId)
+                    ?: throw LicenseRevokedException("Tanda tangan lisensi dari server tidak valid.")
+                val expiry = payload.optLong("expiresAt", 0L)
+                if (expiry <= System.currentTimeMillis() / 1000L) throw LicenseRevokedException("Entitlement sudah kedaluwarsa.")
+                record.copy(emailMasked = response.optString("emailMasked", record.emailMasked),
+                    verifiedAtMs = System.currentTimeMillis(), entitlement = token, expiresAtSec = expiry)
             }
+        }
+        outcome.onSuccess { updated ->
+            saveEncryptedRecord(updated)
+            _state.update { it.copy(isPro = true, isVerifying = false, emailMasked = updated.emailMasked,
+                lastVerifiedMs = updated.verifiedAtMs,
+                feedbackMessage = if (showFeedback) "Lisensi Pro masih aktif & terverifikasi." else it.feedbackMessage,
+                feedbackIsError = false) }
         }.onFailure { err ->
-            val isExplicitRevocation = err is LicenseRevokedException
-            if (isExplicitRevocation) {
-                clearStoredLicense(
-                    message = err.localizedMessage ?: "Lisensi Pro sudah tidak aktif."
-                )
-            } else if (showFeedback) {
-                _state.update {
-                    it.copy(
-                        isVerifying = false,
-                        feedbackMessage = err.localizedMessage ?: "Tidak dapat memeriksa ulang lisensi saat ini.",
-                        feedbackIsError = true
-                    )
-                }
+            if (err is LicenseRevokedException) {
+                clearStoredLicense(message = err.localizedMessage ?: "Lisensi Pro sudah tidak aktif.")
             } else {
-                _state.update { it.copy(isVerifying = false) }
+                val offlineValid = verifyEntitlement(record.entitlement, record.licenseKey, record.deviceId)
+                    ?.optLong("expiresAt", 0L)?.let { it > System.currentTimeMillis() / 1000L } == true
+                _state.update { it.copy(isPro = offlineValid, isVerifying = false,
+                    feedbackMessage = if (showFeedback) {
+                        if (offlineValid) "Server tidak dapat dijangkau. Lisensi tetap aktif dalam masa offline 14 hari."
+                        else (err.localizedMessage ?: "Lisensi kedaluwarsa atau tidak dapat diverifikasi.")
+                    } else it.feedbackMessage, feedbackIsError = showFeedback && !offlineValid) }
             }
         }
     }
 
-    fun deactivateLocalLicense() {
-        clearStoredLicense(message = "Lisensi Pro dilepas dari perangkat ini.")
+    suspend fun deactivateLicense(): Boolean {
+        val record = readEncryptedRecord() ?: return true
+        _state.update { it.copy(isVerifying = true, feedbackMessage = null, feedbackIsError = false) }
+        val result = withContext(Dispatchers.IO) { runCatching { postLicenseRequest("/deactivate", record.licenseKey, record.deviceId) } }
+        return result.fold(
+            onSuccess = {
+                clearStoredLicense(message = "Lisensi dilepas dan slot perangkat berhasil dibebaskan.")
+                true
+            },
+            onFailure = { err ->
+                _state.update { it.copy(isVerifying = false,
+                    feedbackMessage = "Gagal melepas slot server. Periksa koneksi lalu coba lagi. " + (err.localizedMessage ?: ""),
+                    feedbackIsError = true) }
+                false
+            }
+        )
     }
 
     private fun clearStoredLicense(message: String? = null) {
@@ -347,6 +352,9 @@ class ProLicenseManager private constructor(context: Context) {
             .put("productId", record.productId)
             .put("emailMasked", record.emailMasked)
             .put("verifiedAtMs", record.verifiedAtMs)
+            .put("deviceId", record.deviceId)
+            .put("entitlement", record.entitlement)
+            .put("expiresAtSec", record.expiresAtSec)
             .toString()
             .toByteArray(Charsets.UTF_8)
 
@@ -379,10 +387,66 @@ class ProLicenseManager private constructor(context: Context) {
                 licenseKey = json.optString("licenseKey", ""),
                 productId = json.optString("productId", ""),
                 emailMasked = json.optString("emailMasked", ""),
-                verifiedAtMs = json.optLong("verifiedAtMs", 0L)
+                verifiedAtMs = json.optLong("verifiedAtMs", 0L),
+                deviceId = json.optString("deviceId", ""),
+                entitlement = json.optString("entitlement", ""),
+                expiresAtSec = json.optLong("expiresAtSec", 0L)
             )
         }.getOrNull()
     }
+
+    private fun postLicenseRequest(path: String, licenseKey: String, id: String): JSONObject {
+        if (licenseApiUrl.isBlank()) throw IOException("LICENSE_API_URL belum dikonfigurasi.")
+        var connection: HttpsURLConnection? = null
+        try {
+            connection = (URL("$licenseApiUrl$path").openConnection() as HttpsURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            val body = JSONObject().put("licenseKey", licenseKey).put("deviceId", id)
+                .put("deviceName", android.os.Build.MODEL.orEmpty()).toString().toByteArray(Charsets.UTF_8)
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(MAX_RESPONSE_CHARS) }.orEmpty()
+            if (code == 403 || code == 404) throw LicenseRevokedException(
+                runCatching { JSONObject(text).optString("error") }.getOrDefault("Lisensi tidak aktif atau perangkat belum terdaftar.")
+            )
+            if (code !in 200..299) throw IOException("Server lisensi HTTP $code.")
+            return JSONObject(text)
+        } finally { connection?.disconnect() }
+    }
+
+    private fun verifyEntitlement(token: String, licenseKey: String, id: String): JSONObject? = runCatching {
+        val parts = token.split(".")
+        if (parts.size != 2) return null
+        val decoder = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        val payloadBytes = Base64.decode(parts[0], decoder)
+        val signature = Base64.decode(parts[1], decoder)
+        val pem = LICENSE_PUBLIC_KEY_PEM
+            .replace("-----BEGIN PUBLIC KEY-----", "").replace("-----END PUBLIC KEY-----", "").filterNot { it.isWhitespace() }
+        val publicBytes = Base64.decode(pem, Base64.DEFAULT)
+        val publicKey = java.security.KeyFactory.getInstance("RSA")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(publicBytes))
+        val verifier = java.security.Signature.getInstance("SHA256withRSA")
+        verifier.initVerify(publicKey)
+        verifier.update(parts[0].toByteArray(Charsets.US_ASCII))
+        if (!verifier.verify(signature)) return null
+        val payload = JSONObject(String(payloadBytes, Charsets.UTF_8))
+        val expectedHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(licenseKey.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        if (payload.optInt("v") != 1 || payload.optString("product") != "stockrender-pro" ||
+            payload.optString("device") != id || payload.optString("license") != expectedHash ||
+            payload.optLong("expiresAt", 0L) <= System.currentTimeMillis() / 1000L
+        ) return null
+        payload
+    }.getOrNull()
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -405,13 +469,14 @@ class ProLicenseManager private constructor(context: Context) {
         val licenseKey: String,
         val productId: String,
         val emailMasked: String,
-        val verifiedAtMs: Long
+        val verifiedAtMs: Long,
+        val deviceId: String,
+        val entitlement: String,
+        val expiresAtSec: Long
     )
 
-    private data class VerifiedLicense(
-        val email: String,
-        val uses: Int
-    )
+    private data class ActivatedLicense(val entitlement: String, val emailMasked: String, val expiresAtSec: Long)
+    private data class VerifiedLicense(val email: String, val uses: Int)
 
     private class LicenseRevokedException(message: String) : Exception(message)
 
@@ -419,6 +484,16 @@ class ProLicenseManager private constructor(context: Context) {
         const val PREFS_NAME = "stockrender_pro_license"
         private const val KEY_ENCRYPTED_RECORD = "enc_license_v1"
         private const val KEY_ALIAS = "stockrender_pro_license_master_v1"
+        private const val KEY_DEVICE_ID = "license_device_id_v1"
+        private const val LICENSE_PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvTH6pvFqoQ5xowEGm5Zz
+ZAfwJJjSc98imb7oE9NTptB0gnUrKoAifzvcJgFK2d2EHMSaxi/hgCqQsNfqPoU4
+A9F9pwAg66/ETbrTcgpiiigu2kGjwy2+myWN8FMjUGqoRNbpWYI3mWfdqVNOO132
+9T21obH6j9jcAdhmvA+u212dj3Wl6CvPVM0/ln3TLSJPZ0DWwhmrMg46Mzk3sX6e
+WZSCxREaee6I05oqVP98U8zF3m3tRbwqt+HlQhDr3KZgqMJeWI8lWMzq6okWySbz
+C/13wINFHk8TXdBsckheli9ztTqo5V89z7N82TlNgvogH3vJLlZyxWGrE8aZ4oYL
+rwIDAQAB
+-----END PUBLIC KEY-----"""
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
@@ -427,7 +502,6 @@ class ProLicenseManager private constructor(context: Context) {
         private const val READ_TIMEOUT_MS = 25_000
         private const val MAX_RESPONSE_CHARS = 64 * 1024
         private const val OFFLINE_GRACE_MS = 14L * 24L * 60L * 60L * 1000L
-        private const val MAX_DEVICE_USES_HINT = 5
 
         const val FREE_MAX_BITRATE_MBPS = 35
         const val PRO_MAX_BITRATE_MBPS = 100

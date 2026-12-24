@@ -50,4 +50,4 @@ Masukkan isi private PEM hanya pada prompt Wrangler lokal. Public key akan dipak
 
 ## Status
 
-Backend foundation. Belum terintegrasi dengan Android client, belum ada test otomatis end-to-end, dan belum dideploy. Jangan anggap siap produksi sebelum seluruh tahapan itu selesai.
+Android client kini memakai Worker untuk activate/validate/deactivate, memverifikasi entitlement RSA yang terikat ke lisensi dan ID perangkat, serta menyimpan entitlement bersama lisensi di Android Keystore AES-GCM. `LICENSE_API_URL` harus disetel sebagai GitHub Actions Variable dan environment lokal sebelum build. Client menolak lisensi lama yang belum memiliki entitlement bertanda tangan; pengguna perlu aktivasi ulang setelah backend siap. Integrasi belum diuji end-to-end terhadap D1/Worker dan belum dideploy. Jangan anggap siap produksi sebelum seluruh pengujian selesai.

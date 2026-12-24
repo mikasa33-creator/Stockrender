@@ -88,6 +88,7 @@ jobs:
         env:
           GUMROAD_PRODUCT_ID: ${{ secrets.GUMROAD_PRODUCT_ID }}
           GUMROAD_CHECKOUT_URL: ${{ secrets.GUMROAD_CHECKOUT_URL }}
+          LICENSE_API_URL: ${{ vars.LICENSE_API_URL }}
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x gradlew

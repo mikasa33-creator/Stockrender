@@ -195,8 +195,10 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deactivateProLicense() {
-        licenseManager.deactivateLocalLicense()
-        // Reset Pro-only selections cleanly to Free defaults
+        viewModelScope.launch {
+            val released = licenseManager.deactivateLicense()
+            if (!released) return@launch
+            // Reset Pro-only selections cleanly to Free defaults
         _uiState.update { state ->
             val cfg = state.config
             val safeRes = if (cfg.resolutionTier == ResolutionTier.UHD_4K) ResolutionTier.FHD_1080 else cfg.resolutionTier
@@ -215,6 +217,7 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
                 complianceReport = AdobeStockCompliance.evaluateHtml(state.htmlCode, next),
                 statusMessage = "Lisensi Pro dilepas. Pengaturan kembali ke mode Gratis."
             )
+        }
         }
     }
 
