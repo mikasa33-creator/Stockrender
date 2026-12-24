@@ -338,10 +338,11 @@ class ProLicenseManager private constructor(context: Context) {
                 }
                 result.toString()
             }.orEmpty()
+            val serverMessage = runCatching { JSONObject(text).optString("error").takeIf { it.isNotBlank() } }.getOrNull()
             if (code == 403 || code == 404) throw LicenseRevokedException(
-                runCatching { JSONObject(text).optString("error") }.getOrDefault("Lisensi tidak aktif atau perangkat belum terdaftar.")
+                serverMessage ?: "Lisensi tidak aktif atau perangkat belum terdaftar."
             )
-            if (code !in 200..299) throw IOException("Server lisensi HTTP $code.")
+            if (code !in 200..299) throw IOException(serverMessage ?: "Server lisensi HTTP $code.")
             return JSONObject(text)
         } finally { connection?.disconnect() }
     }
