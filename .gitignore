@@ -18,3 +18,9 @@ local.properties
 debug.keystore
 .android-preview/
 .build-outputs/
+
+# Cloudflare local state and signing material
+.wrangler/
+.dev.vars
+license-private.pem
+license-private*.pem
