@@ -34,8 +34,8 @@ data class ProLicenseState(
 )
 
 /**
- * Manages closed-license verification for StockRender Pro via the official Gumroad License Key API.
- * Verified license records are encrypted on-device with Android Keystore (AES-256-GCM) and
+ * Manages StockRender Pro through the Cloudflare license Worker, which verifies Gumroad server-side.
+ * RSA-signed device-bound entitlements and license records are encrypted with Android Keystore (AES-256-GCM) and
  * excluded from cloud backup/device transfer. No hardcoded bypass keys are permitted.
  */
 class ProLicenseManager private constructor(context: Context) {
@@ -90,7 +90,7 @@ class ProLicenseManager private constructor(context: Context) {
 
     suspend fun activateLicense(rawKey: String): Boolean {
         val cleanedKey = rawKey.trim()
-        if (productId.isBlank()) {
+        if (productId.isBlank() || licenseApiUrl.isBlank()) {
             _state.update {
                 it.copy(
                     feedbackMessage = "Konfigurasi lisensi belum lengkap. Isi GUMROAD_PRODUCT_ID dan LICENSE_API_URL saat build APK.",
@@ -179,7 +179,7 @@ class ProLicenseManager private constructor(context: Context) {
 
     /**
      * Re-validates the stored license in the background without consuming an activation slot.
-     * Revokes Pro immediately if Gumroad reports refunded, chargebacked, disputed, or invalid.
+     * The Worker rechecks Gumroad and issues a fresh signed entitlement for this registered device.
      */
     suspend fun revalidateStoredLicense(showFeedback: Boolean = false) {
         val record = readEncryptedRecord() ?: run {

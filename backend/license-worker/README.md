@@ -48,6 +48,13 @@ npx wrangler secret put LICENSE_SIGNING_PRIVATE_KEY
 
 Masukkan isi private PEM hanya pada prompt Wrangler lokal. Public key akan dipakai untuk implementasi verifikasi Android.
 
+## Android client configuration
+
+- Set `LICENSE_API_URL` to the deployed Worker base URL (for local builds, export it as an environment variable before Gradle; for GitHub Actions, add it as a repository **Variable** named `LICENSE_API_URL`). Do not include a trailing slash.
+- The RSA public key is embedded in `ProLicenseManager.kt`; it is public verification material. Keep the matching private key only in the Worker Secret `LICENSE_SIGNING_PRIVATE_KEY`.
+- The client generates a random UUID per installation and persists it in the license preferences, which are excluded from cloud backup and device transfer. The same ID is sent to all three endpoints.
+- Legacy local Gumroad-only records have no signed entitlement and are intentionally rejected; affected users must activate again once the Worker is configured.
+
 ## Status
 
 Android client kini memakai Worker untuk activate/validate/deactivate, memverifikasi entitlement RSA yang terikat ke lisensi dan ID perangkat, serta menyimpan entitlement bersama lisensi di Android Keystore AES-GCM. `LICENSE_API_URL` harus disetel sebagai GitHub Actions Variable dan environment lokal sebelum build. Client menolak lisensi lama yang belum memiliki entitlement bertanda tangan; pengguna perlu aktivasi ulang setelah backend siap. Integrasi belum diuji end-to-end terhadap D1/Worker dan belum dideploy. Jangan anggap siap produksi sebelum seluruh pengujian selesai.
