@@ -40,6 +40,8 @@ const JSON_HEADERS = {
 
 let signingKeyPromise: Promise<CryptoKey> | undefined;
 
+class RequestTooLargeError extends Error {}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -65,6 +67,7 @@ export default {
           return json({ error: "Not found" }, 404);
       }
     } catch (error) {
+      if (error instanceof RequestTooLargeError) return json({ error: "Ukuran request melebihi batas 4 KB." }, 413);
       if (error instanceof SyntaxError) return json({ error: "JSON request tidak valid." }, 400);
       if (error instanceof Error && error.message.includes("DEVICE_LIMIT")) {
         return json({
@@ -271,9 +274,33 @@ function validateInput(body: LicenseRequest): { licenseKey: string; deviceId: st
 }
 
 async function readRequest(request: Request): Promise<LicenseRequest> {
-  const raw = await request.text();
-  if (new TextEncoder().encode(raw).byteLength > 4096) throw new Error("Request too large");
-  const body = JSON.parse(raw) as LicenseRequest;
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (contentLength > 4096) throw new RequestTooLargeError();
+
+  const reader = request.body?.getReader();
+  if (!reader) throw new SyntaxError("Empty request body");
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > 4096) {
+      await reader.cancel();
+      throw new RequestTooLargeError();
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const body = JSON.parse(new TextDecoder().decode(bytes)) as LicenseRequest;
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new SyntaxError("Invalid JSON");
   return body;
 }
