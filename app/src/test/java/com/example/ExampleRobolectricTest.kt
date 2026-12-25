@@ -236,4 +236,107 @@ class ExampleRobolectricTest {
     val busy = com.example.data.ai.mapFirebaseAiError(Exception("HTTP 503 Service unavailable"))
     assertTrue(busy.contains("sibuk", ignoreCase = true))
   }
+
+  @Test
+  fun `resolveSafeTargetDimensions caps by max dimension and pixel budget`() {
+    val (dimW, dimH, dimCapped) = GpuImageUpscaler.resolveSafeTargetDimensions(
+      srcW = 2400,
+      srcH = 1600,
+      factor = com.example.image.UpscaleFactor.X4,
+      maxOutputDim = 6144,
+      maxPixelCount = Long.MAX_VALUE
+    )
+    assertTrue("Expected dimension cap", dimCapped)
+    assertEquals(6144, dimW)
+    assertEquals(4096, dimH)
+
+    val (pixW, pixH, pixCapped) = GpuImageUpscaler.resolveSafeTargetDimensions(
+      srcW = 2000,
+      srcH = 2000,
+      factor = com.example.image.UpscaleFactor.X4,
+      maxOutputDim = 8192,
+      maxPixelCount = 16_000_000L
+    )
+    assertTrue("Expected pixel budget cap", pixCapped)
+    assertTrue("Expected total pixels within budget, got ${pixW.toLong() * pixH}", pixW.toLong() * pixH <= 16_000_000L)
+    assertEquals(pixW, pixH)
+
+    val (okW, okH, okCapped) = GpuImageUpscaler.resolveSafeTargetDimensions(
+      srcW = 1000,
+      srcH = 800,
+      factor = com.example.image.UpscaleFactor.X2,
+      maxOutputDim = 6144,
+      maxPixelCount = 24_000_000L
+    )
+    assertTrue("Expected no cap for modest 2x target", !okCapped)
+    assertEquals(2000, okW)
+    assertEquals(1600, okH)
+  }
+
+  @Test
+  fun `buildSafePreviewBitmap bounds oversized 4x bitmaps`() {
+    val big = Bitmap.createBitmap(2400, 1200, Bitmap.Config.ARGB_8888)
+    val preview = GpuImageUpscaler.buildSafePreviewBitmap(big, maxSide = 1600)
+    assertEquals(1600, preview.width)
+    assertEquals(800, preview.height)
+    preview.recycle()
+    big.recycle()
+  }
+
+  @Test
+  fun `upscaleTiledCpu renders multiple 2D tiles seamlessly without boundary jumps`() = kotlinx.coroutines.test.runTest {
+    val srcW = 120
+    val srcH = 100
+    val src = Bitmap.createBitmap(srcW, srcH, Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(srcW * srcH)
+    for (y in 0 until srcH) {
+      for (x in 0 until srcW) {
+        val r = (x * 255) / (srcW - 1)
+        val g = (y * 255) / (srcH - 1)
+        val b = ((x + y) * 127) / (srcW + srcH - 2)
+        pixels[y * srcW + x] = android.graphics.Color.rgb(r, g, b)
+      }
+    }
+    src.setPixels(pixels, 0, srcW, 0, 0, srcW, srcH)
+
+    val outW = srcW * 4 // 480 -> crosses 192px tile boundary at x=192 and x=384
+    val outH = srcH * 4 // 400 -> crosses 192px tile boundary at y=192 and y=384
+    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+
+    val stats = GpuImageUpscaler.upscaleTiledCpu(
+      source = src,
+      output = out,
+      outW = outW,
+      outH = outH,
+      factor = com.example.image.UpscaleFactor.X4,
+      profile = com.example.image.UpscaleProfile.PHOTO,
+      lowCpuMode = true,
+      isLowRam = true,
+      onProgress = { _, _ -> }
+    )
+
+    assertEquals("Expected 3x3 2D tile grid for 480x400 with 192px tiles", "3×3", stats.gridLabel)
+    assertEquals(9, stats.totalTiles)
+
+    // Check smooth gradient continuity across vertical seam x = 191 <-> 192 and horizontal seam y = 191 <-> 192
+    for (y in 20 until outH - 20 step 15) {
+      val left = out.getPixel(191, y)
+      val right = out.getPixel(192, y)
+      val diff = kotlin.math.abs(android.graphics.Color.red(left) - android.graphics.Color.red(right)) +
+        kotlin.math.abs(android.graphics.Color.green(left) - android.graphics.Color.green(right)) +
+        kotlin.math.abs(android.graphics.Color.blue(left) - android.graphics.Color.blue(right))
+      assertTrue("Vertical tile seam discontinuity at y=$y diff=$diff", diff <= 6)
+    }
+    for (x in 20 until outW - 20 step 15) {
+      val top = out.getPixel(x, 191)
+      val bottom = out.getPixel(x, 192)
+      val diff = kotlin.math.abs(android.graphics.Color.red(top) - android.graphics.Color.red(bottom)) +
+        kotlin.math.abs(android.graphics.Color.green(top) - android.graphics.Color.green(bottom)) +
+        kotlin.math.abs(android.graphics.Color.blue(top) - android.graphics.Color.blue(bottom))
+      assertTrue("Horizontal tile seam discontinuity at x=$x diff=$diff", diff <= 6)
+    }
+
+    out.recycle()
+    src.recycle()
+  }
 }

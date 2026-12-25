@@ -130,18 +130,15 @@ fun UpscaleScreen(
     }
 
     val doneResult = (uiState.status as? UpscaleStatus.Done)?.result
-    val maxOutDim = remember(uiState.lowCpuMode, uiState.gpuCapability) {
-        if (uiState.lowCpuMode) uiState.gpuCapability.recommendedMaxOutputDim
-        else GpuImageUpscaler.MAX_OUTPUT_DIMENSION
-    }
-    val targetInfo = remember(uiState.sourceBitmap, uiState.factor, maxOutDim) {
-        val src = uiState.sourceBitmap
+    val targetInfo = remember(uiState.sourceBitmap, uiState.factor, uiState.lowCpuMode, context) {
+        val src = uiState.sourceBitmap?.takeIf { !it.isRecycled }
         if (src != null) {
-            val (tw, th, capped) = GpuImageUpscaler.resolveTargetDimensions(
-                src.width,
-                src.height,
-                uiState.factor,
-                maxOutDim
+            val (tw, th, capped) = GpuImageUpscaler.resolveTargetDimensionsForDevice(
+                context = context,
+                srcW = src.width,
+                srcH = src.height,
+                factor = uiState.factor,
+                lowCpuMode = uiState.lowCpuMode
             )
             val mp = (tw.toLong() * th.toLong()) / 1_000_000.0
             Triple(tw, th, mp to capped)
@@ -297,7 +294,7 @@ fun UpscaleScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             BeforeAfterComparator(
                                 original = srcBmp,
-                                upscaled = doneResult?.outputBitmap,
+                                upscaled = doneResult?.previewBitmap,
                                 splitFraction = splitFraction,
                                 inspectZoom = inspectZoom,
                                 factorLabel = uiState.factor.label,
@@ -427,7 +424,6 @@ fun UpscaleScreen(
                         val (mp, capped) = mpPair
                         val level = when {
                             mp >= 4.0 && mp <= 100.0 -> ComplianceLevel.PASS
-                            mp > 100.0 -> ComplianceLevel.WARNING
                             else -> ComplianceLevel.WARNING
                         }
                         StudioSectionCard(
@@ -440,7 +436,7 @@ fun UpscaleScreen(
                                 )
                             }
                         ) {
-                            val src = uiState.sourceBitmap!!
+                            val src = uiState.sourceBitmap?.takeIf { !it.isRecycled }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -452,7 +448,7 @@ fun UpscaleScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${src.width}×${src.height}",
+                                        text = if (src != null) "${src.width}×${src.height}" else "—",
                                         style = MonoTimecodeStyle,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -470,17 +466,21 @@ fun UpscaleScreen(
                                     )
                                 }
                             }
-                            if (capped) {
+                            if (capped || doneResult?.wasCapped == true) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Dibatasi otomatis ke maks ${maxOutDim}px agar aman untuk RAM perangkat.",
+                                    text = "Dibatasi otomatis ke ${tw}×${th} px agar bebas force close & aman untuk RAM perangkat.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SignalWarn
                                 )
-                            } else if (doneResult != null) {
+                            }
+                            if (doneResult != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
+                                val tileInfo = if (doneResult.tileGridLabel.isNotBlank()) {
+                                    " • Ubin ${doneResult.tileGridLabel} (${doneResult.tilesRendered})"
+                                } else ""
                                 Text(
-                                    text = "Engine: ${doneResult.engineUsed} • Waktu: ${"%.2f".format(doneResult.elapsedMs / 1000.0)} dtk",
+                                    text = "Engine: ${doneResult.engineUsed}$tileInfo • ${"%.2f".format(doneResult.elapsedMs / 1000.0)} dtk",
                                     style = MonoSpecStyle,
                                     color = SignalPass
                                 )
@@ -855,7 +855,7 @@ fun UpscaleScreen(
                     } else {
                         Button(
                             onClick = { viewModel.startUpscale() },
-                            enabled = uiState.sourceBitmap != null,
+                            enabled = uiState.sourceBitmap?.isRecycled == false,
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("start_upscale_button"),
@@ -889,9 +889,15 @@ private fun BeforeAfterComparator(
     factorLabel: String,
     onSplitChange: (Float) -> Unit
 ) {
-    val origImg = remember(original) { original.asImageBitmap() }
-    val upImg = remember(upscaled) { upscaled?.asImageBitmap() }
-    val aspect = (original.width.toFloat() / original.height.toFloat()).coerceIn(0.65f, 1.85f)
+    val safeOriginal = original.takeIf { !it.isRecycled }
+    val safeUpscaled = upscaled?.takeIf { !it.isRecycled }
+    val origImg = remember(safeOriginal) { safeOriginal?.asImageBitmap() }
+    val upImg = remember(safeUpscaled) { safeUpscaled?.asImageBitmap() }
+    val aspect = if (safeOriginal != null && safeOriginal.height > 0) {
+        (safeOriginal.width.toFloat() / safeOriginal.height.toFloat()).coerceIn(0.65f, 1.85f)
+    } else {
+        16f / 10f
+    }
 
     Box(
         modifier = Modifier
@@ -900,11 +906,12 @@ private fun BeforeAfterComparator(
             .clip(MaterialTheme.shapes.large)
             .background(Color.Black)
             .border(1.dp, StudioBorder, MaterialTheme.shapes.large)
-            .pointerInput(upscaled != null) {
-                if (upscaled != null) {
+            .pointerInput(safeUpscaled != null) {
+                if (safeUpscaled != null) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
-                        val f = (change.position.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val f = (change.position.x / w).coerceIn(0.05f, 0.95f)
                         onSplitChange(f)
                     }
                 }
@@ -914,12 +921,15 @@ private fun BeforeAfterComparator(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val canvasW = size.width.roundToInt()
             val canvasH = size.height.roundToInt()
+            if (canvasW <= 0 || canvasH <= 0) return@Canvas
 
             fun drawFit(img: androidx.compose.ui.graphics.ImageBitmap, srcW: Int, srcH: Int) {
-                val cropW = if (inspectZoom) (srcW / 2).coerceAtLeast(1) else srcW
-                val cropH = if (inspectZoom) (srcH / 2).coerceAtLeast(1) else srcH
-                val cropX = if (inspectZoom) (srcW - cropW) / 2 else 0
-                val cropY = if (inspectZoom) (srcH - cropH) / 2 else 0
+                val safeW = srcW.coerceAtLeast(1)
+                val safeH = srcH.coerceAtLeast(1)
+                val cropW = if (inspectZoom) (safeW / 2).coerceAtLeast(1) else safeW
+                val cropH = if (inspectZoom) (safeH / 2).coerceAtLeast(1) else safeH
+                val cropX = if (inspectZoom) (safeW - cropW) / 2 else 0
+                val cropY = if (inspectZoom) (safeH - cropH) / 2 else 0
                 drawImage(
                     image = img,
                     srcOffset = IntOffset(cropX, cropY),
@@ -929,15 +939,16 @@ private fun BeforeAfterComparator(
                 )
             }
 
-            if (upImg == null) {
-                drawFit(origImg, original.width, original.height)
+            if (origImg == null || safeOriginal == null) return@Canvas
+            if (upImg == null || safeUpscaled == null) {
+                drawFit(origImg, safeOriginal.width, safeOriginal.height)
             } else {
-                // Draw upscaled right side full frame
-                drawFit(upImg, upscaled!!.width, upscaled.height)
+                // Draw upscaled right side full frame using the lightweight preview bitmap
+                drawFit(upImg, safeUpscaled.width, safeUpscaled.height)
                 // Draw original on the left clipped to split line
                 val splitX = size.width * splitFraction
                 clipRect(left = 0f, top = 0f, right = splitX, bottom = size.height) {
-                    drawFit(origImg, original.width, original.height)
+                    drawFit(origImg, safeOriginal.width, safeOriginal.height)
                 }
                 // Divider line & handle
                 drawLine(

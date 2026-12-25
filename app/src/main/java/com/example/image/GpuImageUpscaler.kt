@@ -38,7 +38,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.time.Duration
+import android.graphics.Rect
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -182,6 +184,7 @@ data class GpuCapabilityInfo(
 
 data class UpscaleResult(
     val outputBitmap: Bitmap,
+    val previewBitmap: Bitmap,
     val originalWidth: Int,
     val originalHeight: Int,
     val outputWidth: Int,
@@ -189,7 +192,9 @@ data class UpscaleResult(
     val elapsedMs: Long,
     val engineUsed: String,
     val wasCapped: Boolean,
-    val megapixels: Double
+    val megapixels: Double,
+    val tilesRendered: Int = 0,
+    val tileGridLabel: String = ""
 )
 
 data class SavedUpscaleFile(
@@ -200,8 +205,15 @@ data class SavedUpscaleFile(
 
 object GpuImageUpscaler {
     const val MAX_OUTPUT_DIMENSION = 8192
-    private const val TILE_OUT_GPU = 1024
-    private const val TILE_OUT_CPU = 256
+    const val MAX_PREVIEW_SIDE = 1600
+    private const val MAX_OUTPUT_BITMAP_BYTES_STANDARD = 160L * 1024L * 1024L // ~40 MP ARGB_8888
+    private const val MAX_OUTPUT_BITMAP_BYTES_LOW_CPU = 96L * 1024L * 1024L   // ~24 MP ARGB_8888
+    private const val MIN_OUTPUT_BITMAP_BYTES = 16L * 1024L * 1024L           // ~4 MP minimum safety floor
+    private const val TILE_OUT_GPU_STANDARD = 640
+    private const val TILE_OUT_GPU_SAFE = 512
+    private const val TILE_OUT_GPU_LOW = 384
+    private const val TILE_OUT_CPU_STANDARD = 256
+    private const val TILE_OUT_CPU_SAFE = 192
     private const val HALO_SRC_PX = 4
 
     // Real AGSL shader executed on Skia's Vulkan backend on Android 13+ Vulkan devices (incl. Helio G99).
@@ -440,19 +452,136 @@ object GpuImageUpscaler {
         srcH: Int,
         factor: UpscaleFactor,
         maxOutputDim: Int = MAX_OUTPUT_DIMENSION
+    ): Triple<Int, Int, Boolean> = resolveSafeTargetDimensions(
+        srcW = srcW,
+        srcH = srcH,
+        factor = factor,
+        maxOutputDim = maxOutputDim,
+        maxPixelCount = Long.MAX_VALUE
+    )
+
+    internal fun resolveSafeTargetDimensions(
+        srcW: Int,
+        srcH: Int,
+        factor: UpscaleFactor,
+        maxOutputDim: Int = MAX_OUTPUT_DIMENSION,
+        maxPixelCount: Long = Long.MAX_VALUE
     ): Triple<Int, Int, Boolean> {
-        val rawW = srcW * factor.multiplier
-        val rawH = srcH * factor.multiplier
-        val safeMax = maxOutputDim.coerceIn(1024, MAX_OUTPUT_DIMENSION)
-        val maxRaw = max(rawW, rawH)
-        return if (maxRaw > safeMax) {
-            val scale = safeMax.toFloat() / maxRaw.toFloat()
-            val cappedW = (rawW * scale).roundToInt().coerceAtLeast(1)
-            val cappedH = (rawH * scale).roundToInt().coerceAtLeast(1)
+        val safeSrcW = srcW.coerceAtLeast(1)
+        val safeSrcH = srcH.coerceAtLeast(1)
+        val rawW = safeSrcW.toLong() * factor.multiplier.toLong()
+        val rawH = safeSrcH.toLong() * factor.multiplier.toLong()
+        val safeMaxDim = maxOutputDim.coerceIn(1024, MAX_OUTPUT_DIMENSION).toDouble()
+        var scale = 1.0
+
+        val maxRaw = max(rawW, rawH).toDouble()
+        if (maxRaw > safeMaxDim) {
+            scale = min(scale, safeMaxDim / maxRaw)
+        }
+
+        val rawPixels = rawW.toDouble() * rawH.toDouble()
+        if (maxPixelCount > 0L && rawPixels > maxPixelCount.toDouble()) {
+            val pixelScale = kotlin.math.sqrt(maxPixelCount.toDouble() / rawPixels)
+            scale = min(scale, pixelScale)
+        }
+
+        return if (scale < 0.9999) {
+            val cappedW = (rawW * scale).toInt().coerceAtLeast(1)
+            val cappedH = (rawH * scale).toInt().coerceAtLeast(1)
             Triple(cappedW, cappedH, true)
         } else {
-            Triple(rawW, rawH, false)
+            Triple(rawW.toInt().coerceAtLeast(1), rawH.toInt().coerceAtLeast(1), false)
         }
+    }
+
+    fun resolveTargetDimensionsForDevice(
+        context: Context,
+        srcW: Int,
+        srcH: Int,
+        factor: UpscaleFactor,
+        lowCpuMode: Boolean
+    ): Triple<Int, Int, Boolean> {
+        val caps = detectVulkanCapabilities(context)
+        val safeMaxDim = if (lowCpuMode) caps.recommendedMaxOutputDim else MAX_OUTPUT_DIMENSION
+        val maxPixels = computeSafeMaxOutputPixels(context, lowCpuMode || caps.isLowEndDevice)
+        return resolveSafeTargetDimensions(
+            srcW = srcW,
+            srcH = srcH,
+            factor = factor,
+            maxOutputDim = safeMaxDim,
+            maxPixelCount = maxPixels
+        )
+    }
+
+    private fun computeSafeMaxOutputPixels(context: Context, constrained: Boolean): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        val hasMemInfo = if (am != null) {
+            am.getMemoryInfo(memInfo)
+            true
+        } else {
+            false
+        }
+
+        val runtime = Runtime.getRuntime()
+        val javaUsed = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
+        val javaFree = (runtime.maxMemory() - javaUsed).coerceAtLeast(0L)
+
+        val ceilingBytes = if (constrained || (hasMemInfo && memInfo.lowMemory)) {
+            MAX_OUTPUT_BITMAP_BYTES_LOW_CPU
+        } else {
+            MAX_OUTPUT_BITMAP_BYTES_STANDARD
+        }
+
+        val budgetBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasMemInfo) {
+            // Android 8+ stores Bitmap pixels in native heap; bound against system availMem so LMK never kills the app
+            val ratio = if (constrained || memInfo.lowMemory) 0.20 else 0.28
+            val availBudget = (memInfo.availMem * ratio).toLong()
+            min(availBudget, ceilingBytes).coerceAtLeast(MIN_OUTPUT_BITMAP_BYTES)
+        } else {
+            // Pre-Oreo allocates Bitmap pixels inside the Dalvik/ART Java heap
+            val heapBudget = (javaFree * 0.40).toLong()
+            min(heapBudget, ceilingBytes).coerceAtLeast(MIN_OUTPUT_BITMAP_BYTES)
+        }
+
+        return (budgetBytes / 4L).coerceAtLeast(1_048_576L)
+    }
+
+    private fun isDeviceMemoryTight(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        return memInfo.lowMemory || memInfo.availMem < 700L * 1024L * 1024L
+    }
+
+    internal fun buildSafePreviewBitmap(output: Bitmap, maxSide: Int = MAX_PREVIEW_SIDE): Bitmap {
+        val srcW = output.width.coerceAtLeast(1)
+        val srcH = output.height.coerceAtLeast(1)
+        val maxDim = max(srcW, srcH)
+        val (pW, pH) = if (maxDim > maxSide) {
+            val scale = maxSide.toFloat() / maxDim.toFloat()
+            (srcW * scale).roundToInt().coerceAtLeast(1) to (srcH * scale).roundToInt().coerceAtLeast(1)
+        } else {
+            srcW to srcH
+        }
+        val preview = Bitmap.createBitmap(pW, pH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(preview)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(
+            output,
+            Rect(0, 0, srcW, srcH),
+            Rect(0, 0, pW, pH),
+            paint
+        )
+        return preview
+    }
+
+    internal data class TileStats(
+        val totalTiles: Int,
+        val cols: Int,
+        val rows: Int
+    ) {
+        val gridLabel: String get() = "${cols}×${rows}"
     }
 
     suspend fun upscale(
@@ -464,18 +593,36 @@ object GpuImageUpscaler {
         engineMode: UpscaleEngineMode = UpscaleEngineMode.AUTO,
         onProgress: (percent: Int, statusLabel: String) -> Unit
     ): Result<UpscaleResult> = withContext(Dispatchers.Default) {
+        var outputBitmap: Bitmap? = null
+        var previewBitmap: Bitmap? = null
         try {
+            if (source.isRecycled) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gambar sumber sudah tidak tersedia di memori. Pilih ulang gambar.")
+                )
+            }
             val startMs = System.currentTimeMillis()
             val caps = detectVulkanCapabilities(context)
-            val safeMaxDim = if (lowCpuMode) caps.recommendedMaxOutputDim else MAX_OUTPUT_DIMENSION
-            val (outW, outH, wasCapped) = resolveTargetDimensions(
+            val memoryTight = isDeviceMemoryTight(context)
+            val safeMaxDim = if (lowCpuMode || memoryTight) caps.recommendedMaxOutputDim else MAX_OUTPUT_DIMENSION
+            val maxPixels = computeSafeMaxOutputPixels(context, lowCpuMode || caps.isLowEndDevice || memoryTight)
+            val (outW, outH, wasCapped) = resolveSafeTargetDimensions(
                 srcW = source.width,
                 srcH = source.height,
                 factor = factor,
-                maxOutputDim = safeMaxDim
+                maxOutputDim = safeMaxDim,
+                maxPixelCount = maxPixels
             )
 
-            val outputBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            // Guard allocation with one GC retry if device is near heap threshold
+            val allocated = try {
+                Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                System.gc()
+                Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            }
+            outputBitmap = allocated
+
             val wantsGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 engineMode != UpscaleEngineMode.CPU_UNIVERSAL
             val useCompatVk12 = when (engineMode) {
@@ -485,76 +632,94 @@ object GpuImageUpscaler {
                 UpscaleEngineMode.CPU_UNIVERSAL -> true
             }
 
-            val gpuSuccess = if (wantsGpu) {
+            val gpuTileStats: TileStats? = if (wantsGpu) {
                 runCatching {
                     upscaleWithAgslGpu(
                         source = source,
-                        output = outputBitmap,
+                        output = allocated,
                         outW = outW,
                         outH = outH,
+                        factor = factor,
                         profile = profile,
-                        lowCpuMode = lowCpuMode,
+                        lowCpuMode = lowCpuMode || memoryTight,
+                        isLowRam = caps.totalRamGb <= 4.5 || memoryTight,
                         compatVk12 = useCompatVk12,
                         onProgress = onProgress
                     )
-                }.isSuccess
+                }.getOrNull()
             } else {
-                false
+                null
             }
 
-            val engineLabel = when {
-                gpuSuccess && engineMode == UpscaleEngineMode.VULKAN_1_2 ->
-                    "Vulkan 1.2 Compat • AGSL GPU"
-                gpuSuccess && engineMode == UpscaleEngineMode.VULKAN_1_3 ->
-                    "Vulkan 1.3 • AGSL GPU"
-                gpuSuccess && useCompatVk12 && caps.supportsVulkan ->
-                    "Vulkan ${caps.vulkanVersionLabel} Compat • AGSL GPU"
-                gpuSuccess && caps.supportsVulkan ->
-                    "Vulkan ${caps.vulkanVersionLabel} • AGSL GPU"
-                gpuSuccess ->
-                    "GPU AGSL Shader"
-                else -> {
-                    upscaleTiledCpu(
-                        source = source,
-                        output = outputBitmap,
-                        outW = outW,
-                        outH = outH,
-                        profile = profile,
-                        lowCpuMode = lowCpuMode || caps.isLowEndDevice,
-                        isLowRam = caps.totalRamGb <= 4.5,
-                        onProgress = onProgress
-                    )
-                    when {
-                        engineMode == UpscaleEngineMode.CPU_UNIVERSAL ->
-                            if (lowCpuMode) "CPU Universal (Hemat Daya)" else "CPU Universal (Bicubic+CAS)"
-                        wantsGpu ->
-                            "CPU Universal (Fallback GPU)"
-                        else ->
-                            if (lowCpuMode) "CPU Universal (Hemat Daya)" else "CPU Universal (Bicubic+CAS)"
-                    }
+            val finalTileStats: TileStats
+            val engineLabel: String
+            if (gpuTileStats != null) {
+                finalTileStats = gpuTileStats
+                engineLabel = when {
+                    engineMode == UpscaleEngineMode.VULKAN_1_2 -> "Vulkan 1.2 Compat • AGSL GPU"
+                    engineMode == UpscaleEngineMode.VULKAN_1_3 -> "Vulkan 1.3 • AGSL GPU"
+                    useCompatVk12 && caps.supportsVulkan -> "Vulkan ${caps.vulkanVersionLabel} Compat • AGSL GPU"
+                    caps.supportsVulkan -> "Vulkan ${caps.vulkanVersionLabel} • AGSL GPU"
+                    else -> "GPU AGSL Shader"
+                }
+            } else {
+                finalTileStats = upscaleTiledCpu(
+                    source = source,
+                    output = allocated,
+                    outW = outW,
+                    outH = outH,
+                    factor = factor,
+                    profile = profile,
+                    lowCpuMode = lowCpuMode || caps.isLowEndDevice || memoryTight,
+                    isLowRam = caps.totalRamGb <= 4.5 || memoryTight,
+                    onProgress = onProgress
+                )
+                engineLabel = when {
+                    engineMode == UpscaleEngineMode.CPU_UNIVERSAL ->
+                        if (lowCpuMode) "CPU Ubin (Hemat Daya)" else "CPU Ubin (Bicubic+CAS)"
+                    wantsGpu ->
+                        "CPU Ubin (Fallback GPU)"
+                    else ->
+                        if (lowCpuMode) "CPU Ubin (Hemat Daya)" else "CPU Ubin (Bicubic+CAS)"
                 }
             }
 
+            // Build a lightweight preview bitmap so Compose UI never hits the 100 MB Canvas / texture limit on 4×
+            previewBitmap = buildSafePreviewBitmap(allocated, MAX_PREVIEW_SIDE)
+
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             val mp = (outW.toLong() * outH.toLong()) / 1_000_000.0
-            Result.success(
-                UpscaleResult(
-                    outputBitmap = outputBitmap,
-                    originalWidth = source.width,
-                    originalHeight = source.height,
-                    outputWidth = outW,
-                    outputHeight = outH,
-                    elapsedMs = elapsed,
-                    engineUsed = engineLabel,
-                    wasCapped = wasCapped,
-                    megapixels = mp
-                )
+            val result = UpscaleResult(
+                outputBitmap = allocated,
+                previewBitmap = previewBitmap,
+                originalWidth = source.width,
+                originalHeight = source.height,
+                outputWidth = outW,
+                outputHeight = outH,
+                elapsedMs = elapsed,
+                engineUsed = engineLabel,
+                wasCapped = wasCapped,
+                megapixels = mp,
+                tilesRendered = finalTileStats.totalTiles,
+                tileGridLabel = finalTileStats.gridLabel
             )
+            // Transfer ownership to caller so catch blocks won't recycle returned bitmaps
+            outputBitmap = null
+            previewBitmap = null
+            Result.success(result)
         } catch (e: CancellationException) {
+            previewBitmap?.takeIf { !it.isRecycled }?.recycle()
+            outputBitmap?.takeIf { !it.isRecycled }?.recycle()
             throw e
-        } catch (e: OutOfMemoryError) {
-            Result.failure(IllegalStateException("Memori tidak cukup untuk resolusi ini. Coba skala 2×."))
+        } catch (_: OutOfMemoryError) {
+            previewBitmap?.takeIf { !it.isRecycled }?.recycle()
+            outputBitmap?.takeIf { !it.isRecycled }?.recycle()
+            Result.failure(
+                IllegalStateException("Memori tidak cukup untuk resolusi ini. Aktifkan Mode Hemat CPU atau coba skala 2×.")
+            )
         } catch (e: Exception) {
+            previewBitmap?.takeIf { !it.isRecycled }?.recycle()
+            outputBitmap?.takeIf { !it.isRecycled }?.recycle()
             Result.failure(e)
         }
     }
@@ -565,18 +730,19 @@ object GpuImageUpscaler {
         output: Bitmap,
         outW: Int,
         outH: Int,
+        factor: UpscaleFactor,
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
+        isLowRam: Boolean,
         compatVk12: Boolean,
         onProgress: (percent: Int, statusLabel: String) -> Unit
-    ) = coroutineScope {
+    ): TileStats = coroutineScope {
         val srcW = source.width
         val srcH = source.height
         val tileSize = when {
-            compatVk12 && lowCpuMode -> 512
-            compatVk12 -> 640
-            lowCpuMode -> 768
-            else -> TILE_OUT_GPU
+            isLowRam -> TILE_OUT_GPU_LOW
+            compatVk12 || lowCpuMode || factor == UpscaleFactor.X4 -> TILE_OUT_GPU_SAFE
+            else -> TILE_OUT_GPU_STANDARD
         }
         val modeTag = if (compatVk12) "VK 1.2" else "VK 1.3"
         val cols = (outW + tileSize - 1) / tileSize
@@ -585,11 +751,33 @@ object GpuImageUpscaler {
 
         val outCanvas = Canvas(output)
         val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val shaderPaint = Paint()
         val shader = RuntimeShader(UPSCALER_AGSL_SHADER)
+        val cropRect = Rect()
+        val dstRect = Rect()
+
+        val usageFlags = if (compatVk12) {
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
+                HardwareBuffer.USAGE_CPU_READ_RARELY
+        } else {
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+        }
+
+        // Pool ImageReaders by exact (tw, th) so we create at most 1–4 readers instead of churning 100+ GraphicBuffers on 4×
+        val readerPool = HashMap<Long, ImageReader>(4)
+        fun getOrCreateReader(w: Int, h: Int): ImageReader {
+            val key = (w.toLong() shl 32) or (h.toLong() and 0xFFFFFFFFL)
+            return readerPool.getOrPut(key) {
+                ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2, usageFlags)
+            }
+        }
 
         val renderer = HardwareRenderer().apply { isOpaque = true }
         val node = RenderNode("stockrender_upscale")
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
+        var lastReaderKey = -1L
         var doneTiles = 0
 
         try {
@@ -602,7 +790,7 @@ object GpuImageUpscaler {
                     val tw = min(tileSize, outW - dstX)
                     val th = min(tileSize, outH - dstY)
 
-                    // Compute source region with halo padding to avoid tile seams
+                    // Source patch with halo padding to avoid seams at tile boundaries
                     val srcX0 = ((dstX.toFloat() / outW) * srcW).toInt() - HALO_SRC_PX
                     val srcY0 = ((dstY.toFloat() / outH) * srcH).toInt() - HALO_SRC_PX
                     val srcX1 = (((dstX + tw).toFloat() / outW) * srcW).toInt() + HALO_SRC_PX + 1
@@ -617,21 +805,12 @@ object GpuImageUpscaler {
                     val patchH = clampedY1 - clampedY0
                     val srcTile = Bitmap.createBitmap(source, clampedX0, clampedY0, patchW, patchH)
 
-                    val usageFlags = if (compatVk12) {
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
-                            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
-                            HardwareBuffer.USAGE_CPU_READ_RARELY
-                    } else {
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
-                            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+                    val readerKey = (tw.toLong() shl 32) or (th.toLong() and 0xFFFFFFFFL)
+                    val imageReader = getOrCreateReader(tw, th)
+                    if (readerKey != lastReaderKey) {
+                        renderer.setSurface(imageReader.surface)
+                        lastReaderKey = readerKey
                     }
-                    val imageReader = ImageReader.newInstance(
-                        tw,
-                        th,
-                        PixelFormat.RGBA_8888,
-                        2,
-                        usageFlags
-                    )
 
                     try {
                         shader.setInputShader(
@@ -647,14 +826,13 @@ object GpuImageUpscaler {
                         shader.setFloatUniform("uDenoise", profile.denoise)
                         shader.setFloatUniform("uEdgeClamp", profile.edgeClamp)
 
+                        shaderPaint.shader = shader
                         node.setPosition(0, 0, tw, th)
                         val rec = node.beginRecording(tw, th)
-                        val p = Paint().apply { this.shader = shader }
-                        rec.drawRect(0f, 0f, tw.toFloat(), th.toFloat(), p)
+                        rec.drawRect(0f, 0f, tw.toFloat(), th.toFloat(), shaderPaint)
                         node.endRecording()
 
                         renderer.setContentRoot(node)
-                        renderer.setSurface(imageReader.surface)
                         renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
 
                         val img = imageReader.acquireLatestImage()
@@ -674,9 +852,9 @@ object GpuImageUpscaler {
                                     val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                         ?: error("Gagal menyalin hasil shader GPU ke memori CPU.")
                                     try {
-                                        val crop = android.graphics.Rect(0, 0, tw, th)
-                                        val dst = android.graphics.Rect(dstX, dstY, dstX + tw, dstY + th)
-                                        outCanvas.drawBitmap(swBitmap, crop, dst, blitPaint)
+                                        cropRect.set(0, 0, tw, th)
+                                        dstRect.set(dstX, dstY, dstX + tw, dstY + th)
+                                        outCanvas.drawBitmap(swBitmap, cropRect, dstRect, blitPaint)
                                     } finally {
                                         swBitmap.recycle()
                                     }
@@ -690,95 +868,203 @@ object GpuImageUpscaler {
                             img.close()
                         }
                     } finally {
-                        imageReader.close()
                         srcTile.recycle()
                     }
 
                     doneTiles++
                     val pct = ((doneTiles * 100f) / totalTiles).roundToInt().coerceIn(0, 100)
-                    onProgress(pct, "$modeTag Shader • Tile $doneTiles/$totalTiles")
+                    onProgress(pct, "$modeTag Ubin • $doneTiles/$totalTiles (${cols}×${rows})")
                     if (compatVk12 && lowCpuMode) {
-                        delay(5L)
-                    } else if (compatVk12 || lowCpuMode) {
-                        delay(3L)
+                        delay(4L)
+                    } else if (compatVk12 || lowCpuMode || factor == UpscaleFactor.X4) {
+                        delay(2L)
                     }
                 }
             }
+            TileStats(totalTiles = totalTiles, cols = cols, rows = rows)
         } finally {
+            runCatching { renderer.setSurface(null) }
+            runCatching { renderer.stop() }
+            readerPool.values.forEach { reader -> runCatching { reader.close() } }
+            readerPool.clear()
             runCatching { renderer.destroy() }
         }
     }
 
-    private suspend fun upscaleTiledCpu(
+    private data class CpuTileJob(
+        val dstX: Int,
+        val dstY: Int,
+        val tw: Int,
+        val th: Int,
+        val patchOriginX: Int,
+        val patchOriginY: Int,
+        val patchW: Int,
+        val patchH: Int,
+        val patchPixels: IntArray
+    )
+
+    private data class CpuTileOutput(
+        val dstX: Int,
+        val dstY: Int,
+        val tw: Int,
+        val th: Int,
+        val pixels: IntArray
+    )
+
+    internal suspend fun upscaleTiledCpu(
         source: Bitmap,
         output: Bitmap,
         outW: Int,
         outH: Int,
+        factor: UpscaleFactor,
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
         isLowRam: Boolean = false,
         onProgress: (percent: Int, statusLabel: String) -> Unit
-    ) = coroutineScope {
+    ): TileStats = coroutineScope {
         val srcW = source.width
         val srcH = source.height
-        val srcPixels = IntArray(srcW * srcH)
-        source.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+        val scaleX = srcW.toFloat() / outW.toFloat()
+        val scaleY = srcH.toFloat() / outH.toFloat()
 
-        val tileH = if (lowCpuMode || isLowRam) 128 else TILE_OUT_CPU
-        val rowBands = (outH + tileH - 1) / tileH
+        // True 2D square tiling ("ubin-ubin"): each tile reads only its halo-padded source patch
+        // so we never allocate a full-source IntArray or giant full-width row bands.
+        val tileSize = if (lowCpuMode || isLowRam || factor == UpscaleFactor.X4) {
+            TILE_OUT_CPU_SAFE
+        } else {
+            TILE_OUT_CPU_STANDARD
+        }
+        val cols = (outW + tileSize - 1) / tileSize
+        val rows = (outH + tileSize - 1) / tileSize
+        val totalTiles = cols * rows
+
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val workers = when {
-            isLowRam && lowCpuMode -> 1.coerceAtLeast(min(2, cores / 2))
-            lowCpuMode -> min(2, cores)
-            else -> cores.coerceIn(1, 4)
+            isLowRam && lowCpuMode -> 1
+            lowCpuMode || isLowRam -> min(2, cores)
+            else -> cores.coerceIn(1, 3)
         }
 
-        var doneBands = 0
-        var bandIdx = 0
-        while (bandIdx < rowBands) {
-            if (!isActive) throw CancellationException()
-            val batchEnd = min(rowBands, bandIdx + workers)
-            val jobs = (bandIdx until batchEnd).map { b ->
-                async(Dispatchers.Default) {
-                    val yStart = b * tileH
-                    val yEnd = min(outH, yStart + tileH)
-                    val bh = yEnd - yStart
-                    val bandOut = IntArray(outW * bh)
-                    renderCpuBand(
-                        src = srcPixels,
-                        srcW = srcW,
-                        srcH = srcH,
-                        dst = bandOut,
-                        outW = outW,
-                        outH = outH,
-                        yStart = yStart,
-                        yEnd = yEnd,
-                        profile = profile
-                    )
-                    Triple(yStart, bh, bandOut)
-                }
+        val coords = ArrayList<Pair<Int, Int>>(totalTiles)
+        for (ty in 0 until rows) {
+            for (tx in 0 until cols) {
+                coords.add(tx to ty)
             }
-            val completed = jobs.awaitAll()
-            for ((yStart, bh, bandOut) in completed) {
-                output.setPixels(bandOut, 0, outW, 0, yStart, outW, bh)
-                doneBands++
-            }
-            val pct = ((doneBands * 100f) / rowBands).roundToInt().coerceIn(0, 100)
-            onProgress(pct, "CPU Tiled • Blok $doneBands/$rowBands")
-            if (lowCpuMode) delay(3L)
-            bandIdx = batchEnd
         }
+
+        var doneTiles = 0
+        var idx = 0
+        while (idx < coords.size) {
+            if (!isActive) throw CancellationException()
+            val batchEnd = min(coords.size, idx + workers)
+
+            // Extract only the tiny halo-padded source patches on a single thread before parallel compute
+            val batchJobs = ArrayList<CpuTileJob>(batchEnd - idx)
+            for (i in idx until batchEnd) {
+                val (tx, ty) = coords[i]
+                val dstX = tx * tileSize
+                val dstY = ty * tileSize
+                val tw = min(tileSize, outW - dstX)
+                val th = min(tileSize, outH - dstY)
+
+                val firstSrcX = floor((dstX + 0.5f) * scaleX - 0.5f).toInt()
+                val lastSrcX = floor((dstX + tw - 1 + 0.5f) * scaleX - 0.5f).toInt()
+                val firstSrcY = floor((dstY + 0.5f) * scaleY - 0.5f).toInt()
+                val lastSrcY = floor((dstY + th - 1 + 0.5f) * scaleY - 0.5f).toInt()
+
+                val clampedX0 = (firstSrcX - HALO_SRC_PX).coerceIn(0, srcW - 1)
+                val clampedY0 = (firstSrcY - HALO_SRC_PX).coerceIn(0, srcH - 1)
+                val clampedX1 = (lastSrcX + HALO_SRC_PX + 1).coerceIn(clampedX0 + 1, srcW)
+                val clampedY1 = (lastSrcY + HALO_SRC_PX + 1).coerceIn(clampedY0 + 1, srcH)
+
+                val patchW = clampedX1 - clampedX0
+                val patchH = clampedY1 - clampedY0
+                val patchPixels = IntArray(patchW * patchH)
+                source.getPixels(patchPixels, 0, patchW, clampedX0, clampedY0, patchW, patchH)
+
+                batchJobs.add(
+                    CpuTileJob(
+                        dstX = dstX,
+                        dstY = dstY,
+                        tw = tw,
+                        th = th,
+                        patchOriginX = clampedX0,
+                        patchOriginY = clampedY0,
+                        patchW = patchW,
+                        patchH = patchH,
+                        patchPixels = patchPixels
+                    )
+                )
+            }
+
+            val completed = if (batchJobs.size == 1) {
+                listOf(processCpuTile(batchJobs[0], srcW, srcH, outW, outH, profile))
+            } else {
+                batchJobs.map { job ->
+                    async(Dispatchers.Default) {
+                        processCpuTile(job, srcW, srcH, outW, outH, profile)
+                    }
+                }.awaitAll()
+            }
+
+            for (tileOut in completed) {
+                output.setPixels(tileOut.pixels, 0, tileOut.tw, tileOut.dstX, tileOut.dstY, tileOut.tw, tileOut.th)
+                doneTiles++
+            }
+
+            val pct = ((doneTiles * 100f) / totalTiles).roundToInt().coerceIn(0, 100)
+            onProgress(pct, "Ubin CPU • $doneTiles/$totalTiles (${cols}×${rows})")
+            if (lowCpuMode) delay(2L)
+            idx = batchEnd
+        }
+
+        TileStats(totalTiles = totalTiles, cols = cols, rows = rows)
     }
 
-    private fun renderCpuBand(
-        src: IntArray,
+    private fun processCpuTile(
+        job: CpuTileJob,
+        srcW: Int,
+        srcH: Int,
+        outW: Int,
+        outH: Int,
+        profile: UpscaleProfile
+    ): CpuTileOutput {
+        val dst = IntArray(job.tw * job.th)
+        renderCpuTile(
+            patch = job.patchPixels,
+            patchOriginX = job.patchOriginX,
+            patchOriginY = job.patchOriginY,
+            patchW = job.patchW,
+            patchH = job.patchH,
+            srcW = srcW,
+            srcH = srcH,
+            dst = dst,
+            outW = outW,
+            outH = outH,
+            dstX = job.dstX,
+            dstY = job.dstY,
+            tw = job.tw,
+            th = job.th,
+            profile = profile
+        )
+        return CpuTileOutput(job.dstX, job.dstY, job.tw, job.th, dst)
+    }
+
+    private fun renderCpuTile(
+        patch: IntArray,
+        patchOriginX: Int,
+        patchOriginY: Int,
+        patchW: Int,
+        patchH: Int,
         srcW: Int,
         srcH: Int,
         dst: IntArray,
         outW: Int,
         outH: Int,
-        yStart: Int,
-        yEnd: Int,
+        dstX: Int,
+        dstY: Int,
+        tw: Int,
+        th: Int,
         profile: UpscaleProfile
     ) {
         val sharpness = profile.sharpness
@@ -788,30 +1074,39 @@ object GpuImageUpscaler {
 
         val scaleX = srcW.toFloat() / outW.toFloat()
         val scaleY = srcH.toFloat() / outH.toFloat()
+        val maxSrcX = srcW - 1
+        val maxSrcY = srcH - 1
+        val maxPatchX = patchW - 1
+        val maxPatchY = patchH - 1
 
-        // Pre-compute horizontal tap positions and weights for every x in outW
-        val xBaseIdx = IntArray(outW)
-        val wx0 = FloatArray(outW)
-        val wx1 = FloatArray(outW)
-        val wx2 = FloatArray(outW)
-        val wx3 = FloatArray(outW)
-        for (x in 0 until outW) {
-            val sx = (x + 0.5f) * scaleX - 0.5f
-            val ix = kotlin.math.floor(sx).toInt()
+        // Pre-compute horizontal tap positions (in patch-local coordinates) and Catmull-Rom weights for this tile
+        val localX0 = IntArray(tw)
+        val localX1 = IntArray(tw)
+        val localX2 = IntArray(tw)
+        val localX3 = IntArray(tw)
+        val wx0 = FloatArray(tw)
+        val wx1 = FloatArray(tw)
+        val wx2 = FloatArray(tw)
+        val wx3 = FloatArray(tw)
+        for (lx in 0 until tw) {
+            val gx = dstX + lx
+            val sx = (gx + 0.5f) * scaleX - 0.5f
+            val ix = floor(sx).toInt()
             val fx = sx - ix
-            xBaseIdx[x] = ix
-            wx0[x] = catmullRom(-1f - fx)
-            wx1[x] = catmullRom(-fx)
-            wx2[x] = catmullRom(1f - fx)
-            wx3[x] = catmullRom(2f - fx)
+            localX0[lx] = ((ix - 1).coerceIn(0, maxSrcX) - patchOriginX).coerceIn(0, maxPatchX)
+            localX1[lx] = (ix.coerceIn(0, maxSrcX) - patchOriginX).coerceIn(0, maxPatchX)
+            localX2[lx] = ((ix + 1).coerceIn(0, maxSrcX) - patchOriginX).coerceIn(0, maxPatchX)
+            localX3[lx] = ((ix + 2).coerceIn(0, maxSrcX) - patchOriginX).coerceIn(0, maxPatchX)
+            wx0[lx] = catmullRom(-1f - fx)
+            wx1[lx] = catmullRom(-fx)
+            wx2[lx] = catmullRom(1f - fx)
+            wx3[lx] = catmullRom(2f - fx)
         }
 
-        val maxX = srcW - 1
-        val maxY = srcH - 1
-
-        for (y in yStart until yEnd) {
-            val sy = (y + 0.5f) * scaleY - 0.5f
-            val iy = kotlin.math.floor(sy).toInt()
+        for (ly in 0 until th) {
+            val gy = dstY + ly
+            val sy = (gy + 0.5f) * scaleY - 0.5f
+            val iy = floor(sy).toInt()
             val fy = sy - iy
 
             val wy0 = catmullRom(-1f - fy)
@@ -819,58 +1114,53 @@ object GpuImageUpscaler {
             val wy2 = catmullRom(1f - fy)
             val wy3 = catmullRom(2f - fy)
 
-            val ry0 = (iy - 1).coerceIn(0, maxY) * srcW
-            val ry1 = iy.coerceIn(0, maxY) * srcW
-            val ry2 = (iy + 1).coerceIn(0, maxY) * srcW
-            val ry3 = (iy + 2).coerceIn(0, maxY) * srcW
-            val centerY = iy.coerceIn(0, maxY)
-            val nY = (centerY - 1).coerceIn(0, maxY) * srcW
-            val sY = (centerY + 1).coerceIn(0, maxY) * srcW
-            val cY = centerY * srcW
+            val ry0 = ((iy - 1).coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val ry1 = (iy.coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val ry2 = ((iy + 1).coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val ry3 = ((iy + 2).coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val centerY = iy.coerceIn(0, maxSrcY)
+            val nY = ((centerY - 1).coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val sY = ((centerY + 1).coerceIn(0, maxSrcY) - patchOriginY).coerceIn(0, maxPatchY) * patchW
+            val cY = (centerY - patchOriginY).coerceIn(0, maxPatchY) * patchW
 
-            val dstRow = (y - yStart) * outW
-            for (x in 0 until outW) {
-                val ix = xBaseIdx[x]
-                val cx0 = (ix - 1).coerceIn(0, maxX)
-                val cx1 = ix.coerceIn(0, maxX)
-                val cx2 = (ix + 1).coerceIn(0, maxX)
-                val cx3 = (ix + 2).coerceIn(0, maxX)
+            val dstRow = ly * tw
+            for (lx in 0 until tw) {
+                val cx0 = localX0[lx]
+                val cx1 = localX1[lx]
+                val cx2 = localX2[lx]
+                val cx3 = localX3[lx]
 
-                val lx0 = wx0[x]
-                val lx1 = wx1[x]
-                val lx2 = wx2[x]
-                val lx3 = wx3[x]
+                val kx0 = wx0[lx]
+                val kx1 = wx1[lx]
+                val kx2 = wx2[lx]
+                val kx3 = wx3[lx]
 
-                var r = 0f
-                var g = 0f
-                var b = 0f
+                // 4x4 Catmull-Rom accumulation within compact patch cache
+                val p00 = patch[ry0 + cx0]; val p01 = patch[ry0 + cx1]; val p02 = patch[ry0 + cx2]; val p03 = patch[ry0 + cx3]
+                val p10 = patch[ry1 + cx0]; val p11 = patch[ry1 + cx1]; val p12 = patch[ry1 + cx2]; val p13 = patch[ry1 + cx3]
+                val p20 = patch[ry2 + cx0]; val p21 = patch[ry2 + cx1]; val p22 = patch[ry2 + cx2]; val p23 = patch[ry2 + cx3]
+                val p30 = patch[ry3 + cx0]; val p31 = patch[ry3 + cx1]; val p32 = patch[ry3 + cx2]; val p33 = patch[ry3 + cx3]
 
-                // 4x4 Catmull-Rom accumulation (inlined for Helio G99 cache efficiency)
-                val p00 = src[ry0 + cx0]; val p01 = src[ry0 + cx1]; val p02 = src[ry0 + cx2]; val p03 = src[ry0 + cx3]
-                val p10 = src[ry1 + cx0]; val p11 = src[ry1 + cx1]; val p12 = src[ry1 + cx2]; val p13 = src[ry1 + cx3]
-                val p20 = src[ry2 + cx0]; val p21 = src[ry2 + cx1]; val p22 = src[ry2 + cx2]; val p23 = src[ry2 + cx3]
-                val p30 = src[ry3 + cx0]; val p31 = src[ry3 + cx1]; val p32 = src[ry3 + cx2]; val p33 = src[ry3 + cx3]
+                val r = wy0 * (kx0 * ((p00 ushr 16) and 0xFF) + kx1 * ((p01 ushr 16) and 0xFF) + kx2 * ((p02 ushr 16) and 0xFF) + kx3 * ((p03 ushr 16) and 0xFF)) +
+                    wy1 * (kx0 * ((p10 ushr 16) and 0xFF) + kx1 * ((p11 ushr 16) and 0xFF) + kx2 * ((p12 ushr 16) and 0xFF) + kx3 * ((p13 ushr 16) and 0xFF)) +
+                    wy2 * (kx0 * ((p20 ushr 16) and 0xFF) + kx1 * ((p21 ushr 16) and 0xFF) + kx2 * ((p22 ushr 16) and 0xFF) + kx3 * ((p23 ushr 16) and 0xFF)) +
+                    wy3 * (kx0 * ((p30 ushr 16) and 0xFF) + kx1 * ((p31 ushr 16) and 0xFF) + kx2 * ((p32 ushr 16) and 0xFF) + kx3 * ((p33 ushr 16) and 0xFF))
 
-                r += wy0 * (lx0 * ((p00 ushr 16) and 0xFF) + lx1 * ((p01 ushr 16) and 0xFF) + lx2 * ((p02 ushr 16) and 0xFF) + lx3 * ((p03 ushr 16) and 0xFF))
-                r += wy1 * (lx0 * ((p10 ushr 16) and 0xFF) + lx1 * ((p11 ushr 16) and 0xFF) + lx2 * ((p12 ushr 16) and 0xFF) + lx3 * ((p13 ushr 16) and 0xFF))
-                r += wy2 * (lx0 * ((p20 ushr 16) and 0xFF) + lx1 * ((p21 ushr 16) and 0xFF) + lx2 * ((p22 ushr 16) and 0xFF) + lx3 * ((p23 ushr 16) and 0xFF))
-                r += wy3 * (lx0 * ((p30 ushr 16) and 0xFF) + lx1 * ((p31 ushr 16) and 0xFF) + lx2 * ((p32 ushr 16) and 0xFF) + lx3 * ((p33 ushr 16) and 0xFF))
+                val g = wy0 * (kx0 * ((p00 ushr 8) and 0xFF) + kx1 * ((p01 ushr 8) and 0xFF) + kx2 * ((p02 ushr 8) and 0xFF) + kx3 * ((p03 ushr 8) and 0xFF)) +
+                    wy1 * (kx0 * ((p10 ushr 8) and 0xFF) + kx1 * ((p11 ushr 8) and 0xFF) + kx2 * ((p12 ushr 8) and 0xFF) + kx3 * ((p13 ushr 8) and 0xFF)) +
+                    wy2 * (kx0 * ((p20 ushr 8) and 0xFF) + kx1 * ((p21 ushr 8) and 0xFF) + kx2 * ((p22 ushr 8) and 0xFF) + kx3 * ((p23 ushr 8) and 0xFF)) +
+                    wy3 * (kx0 * ((p30 ushr 8) and 0xFF) + kx1 * ((p31 ushr 8) and 0xFF) + kx2 * ((p32 ushr 8) and 0xFF) + kx3 * ((p33 ushr 8) and 0xFF))
 
-                g += wy0 * (lx0 * ((p00 ushr 8) and 0xFF) + lx1 * ((p01 ushr 8) and 0xFF) + lx2 * ((p02 ushr 8) and 0xFF) + lx3 * ((p03 ushr 8) and 0xFF))
-                g += wy1 * (lx0 * ((p10 ushr 8) and 0xFF) + lx1 * ((p11 ushr 8) and 0xFF) + lx2 * ((p12 ushr 8) and 0xFF) + lx3 * ((p13 ushr 8) and 0xFF))
-                g += wy2 * (lx0 * ((p20 ushr 8) and 0xFF) + lx1 * ((p21 ushr 8) and 0xFF) + lx2 * ((p22 ushr 8) and 0xFF) + lx3 * ((p23 ushr 8) and 0xFF))
-                g += wy3 * (lx0 * ((p30 ushr 8) and 0xFF) + lx1 * ((p31 ushr 8) and 0xFF) + lx2 * ((p32 ushr 8) and 0xFF) + lx3 * ((p33 ushr 8) and 0xFF))
-
-                b += wy0 * (lx0 * (p00 and 0xFF) + lx1 * (p01 and 0xFF) + lx2 * (p02 and 0xFF) + lx3 * (p03 and 0xFF))
-                b += wy1 * (lx0 * (p10 and 0xFF) + lx1 * (p11 and 0xFF) + lx2 * (p12 and 0xFF) + lx3 * (p13 and 0xFF))
-                b += wy2 * (lx0 * (p20 and 0xFF) + lx1 * (p21 and 0xFF) + lx2 * (p22 and 0xFF) + lx3 * (p23 and 0xFF))
-                b += wy3 * (lx0 * (p30 and 0xFF) + lx1 * (p31 and 0xFF) + lx2 * (p32 and 0xFF) + lx3 * (p33 and 0xFF))
+                val b = wy0 * (kx0 * (p00 and 0xFF) + kx1 * (p01 and 0xFF) + kx2 * (p02 and 0xFF) + kx3 * (p03 and 0xFF)) +
+                    wy1 * (kx0 * (p10 and 0xFF) + kx1 * (p11 and 0xFF) + kx2 * (p12 and 0xFF) + kx3 * (p13 and 0xFF)) +
+                    wy2 * (kx0 * (p20 and 0xFF) + kx1 * (p21 and 0xFF) + kx2 * (p22 and 0xFF) + kx3 * (p23 and 0xFF)) +
+                    wy3 * (kx0 * (p30 and 0xFF) + kx1 * (p31 and 0xFF) + kx2 * (p32 and 0xFF) + kx3 * (p33 and 0xFF))
 
                 // Neighbor cross for adaptive denoise + CAS anti-ringing sharpening
-                val pN = src[nY + cx1]
-                val pS = src[sY + cx1]
-                val pW = src[cY + cx0]
-                val pE = src[cY + cx2]
+                val pN = patch[nY + cx1]
+                val pS = patch[sY + cx1]
+                val pW = patch[cY + cx0]
+                val pE = patch[cY + cx2]
 
                 val nR = ((pN ushr 16) and 0xFF) / 255f; val nG = ((pN ushr 8) and 0xFF) / 255f; val nB = (pN and 0xFF) / 255f
                 val sR = ((pS ushr 16) and 0xFF) / 255f; val sG = ((pS ushr 8) and 0xFF) / 255f; val sB = (pS and 0xFF) / 255f
@@ -915,7 +1205,7 @@ object GpuImageUpscaler {
                 val ri = (fR * 255f + 0.5f).toInt().coerceIn(0, 255)
                 val gi = (fG * 255f + 0.5f).toInt().coerceIn(0, 255)
                 val bi = (fB * 255f + 0.5f).toInt().coerceIn(0, 255)
-                dst[dstRow + x] = Color.rgb(ri, gi, bi)
+                dst[dstRow + lx] = Color.rgb(ri, gi, bi)
             }
         }
     }
@@ -936,6 +1226,9 @@ object GpuImageUpscaler {
         baseName: String = "stockrender_upscale"
     ): Result<SavedUpscaleFile> = withContext(Dispatchers.IO) {
         runCatching {
+            if (bitmap.isRecycled) {
+                error("Gambar hasil sudah dibersihkan dari memori. Silakan upscale ulang.")
+            }
             val safeStem = baseName.lowercase()
                 .replace(Regex("[^a-z0-9_-]+"), "_")
                 .trim('_')

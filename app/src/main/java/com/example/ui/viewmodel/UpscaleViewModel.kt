@@ -17,6 +17,7 @@ import com.example.license.ProLicenseManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,12 +75,9 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
             }
             result.onSuccess { bmp ->
                 val label = uri.lastPathSegment?.substringAfterLast('/') ?: "gambar_input"
+                val prevSource = _uiState.value.sourceBitmap
+                val prevDone = (_uiState.value.status as? UpscaleStatus.Done)?.result
                 _uiState.update { state ->
-                    // Recycle previous upscaled output safely
-                    val prevOut = (state.status as? UpscaleStatus.Done)?.result?.outputBitmap
-                    if (prevOut != null && prevOut != bmp && !prevOut.isRecycled) {
-                        runCatching { prevOut.recycle() }
-                    }
                     state.copy(
                         sourceUri = uri,
                         sourceBitmap = bmp,
@@ -89,9 +87,31 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                         message = "Gambar dimuat (${bmp.width}×${bmp.height} px)."
                     )
                 }
+                scheduleSafeRecycle(prevSource, prevDone?.outputBitmap, prevDone?.previewBitmap)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(message = "Gagal memuat gambar: ${err.localizedMessage ?: "format tidak didukung"}")
+                }
+            }
+        }
+    }
+
+    private fun scheduleSafeRecycle(vararg candidates: Bitmap?) {
+        val toRecycle = candidates.filterNotNull().distinct()
+        if (toRecycle.isEmpty()) return
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            // Wait a couple of frames so Compose stops drawing the old ImageBitmap before recycle()
+            delay(180L)
+            val state = _uiState.value
+            val activeDone = (state.status as? UpscaleStatus.Done)?.result
+            val activeSet = setOfNotNull(
+                state.sourceBitmap,
+                activeDone?.outputBitmap,
+                activeDone?.previewBitmap
+            )
+            toRecycle.forEach { bmp ->
+                if (bmp !in activeSet && !bmp.isRecycled) {
+                    runCatching { bmp.recycle() }
                 }
             }
         }
@@ -140,7 +160,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
 
     fun startUpscale() {
         val current = _uiState.value
-        val src = current.sourceBitmap ?: run {
+        val src = current.sourceBitmap?.takeIf { !it.isRecycled } ?: run {
             _uiState.update { it.copy(message = "Pilih gambar dari galeri terlebih dahulu.") }
             return
         }
@@ -162,13 +182,17 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         }
 
         upscaleJob?.cancel()
+        val prevDone = (current.status as? UpscaleStatus.Done)?.result
         _uiState.update {
             it.copy(
-                status = UpscaleStatus.Processing(0, "Menyiapkan shader GPU…"),
+                status = UpscaleStatus.Processing(0, "Menyiapkan ubin render…"),
                 savedFile = null,
                 message = null
             )
         }
+        // Release previous huge 4× output & preview bitmaps immediately after leaving Done state
+        // so running 4× repeatedly never doubles peak RAM
+        scheduleSafeRecycle(prevDone?.outputBitmap, prevDone?.previewBitmap)
 
         upscaleJob = viewModelScope.launch {
             try {
@@ -188,10 +212,15 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                     }
                 )
                 res.onSuccess { upscaleResult ->
+                    val sec = "%.2f".format(upscaleResult.elapsedMs / 1000.0)
+                    val tileSuffix = if (upscaleResult.tileGridLabel.isNotBlank()) {
+                        " • ${upscaleResult.tileGridLabel} ubin"
+                    } else ""
+                    val capSuffix = if (upscaleResult.wasCapped) " • auto-aman RAM" else ""
                     _uiState.update {
                         it.copy(
                             status = UpscaleStatus.Done(upscaleResult),
-                            message = "Selesai dalam ${(upscaleResult.elapsedMs / 1000.0).let { sec -> "%.2f".format(sec) }} dtk (${upscaleResult.engineUsed})."
+                            message = "Selesai $sec dtk$tileSuffix$capSuffix (${upscaleResult.engineUsed})."
                         )
                     }
                 }.onFailure { err ->
@@ -223,6 +252,12 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         val current = _uiState.value
         val done = current.status as? UpscaleStatus.Done ?: return
         if (current.isSaving) return
+        if (done.result.outputBitmap.isRecycled) {
+            _uiState.update {
+                it.copy(message = "Gambar hasil sudah dibersihkan dari memori. Silakan upscale ulang.")
+            }
+            return
+        }
 
         _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
@@ -254,6 +289,11 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         upscaleJob?.cancel()
+        val state = _uiState.value
+        val done = (state.status as? UpscaleStatus.Done)?.result
+        // Only recycle the full-resolution outputBitmap here so any departing Compose frame
+        // finishing on previewBitmap/sourceBitmap never throws a recycled-bitmap draw error.
+        done?.outputBitmap?.takeIf { !it.isRecycled }?.let { runCatching { it.recycle() } }
         super.onCleared()
     }
 }

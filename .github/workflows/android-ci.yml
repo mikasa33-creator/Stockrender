@@ -266,6 +266,7 @@ jobs:
             ## StockRender ${{ steps.meta.outputs.tag }}
 
             ### Perubahan Utama
+            - **Fix Force Close Upscale 4× & Render Ubin 2D (`v0.1.10`)**: Mesin upscale kini merender secara **ubin-ubin 2D** sejati (CPU & GPU dengan *halo* anti-sambungan), memakai ulang pool `ImageReader` agar driver GPU tidak crash, membatasi piksel otomatis sesuai RAM tersedia, membersihkan bitmap hasil lama dengan aman, serta memakai *preview* ringan (maks `1600px`) agar tampilan 4× tidak pernah memicu crash Canvas/tekstur.
             - **Perbaikan Diagnostik Firebase AI (`v0.1.9`)**: Penanganan error yang jelas untuk batas output panjang, kuota/HTTP 429, server sibuk, serta HTTP 403 App Check pada APK debug (mengarahkan ke tab Gemini API / ChatGPT dengan API key sendiri bila dijalankan di luar AI Studio).
             - **QC & Detektor Similar Content (`v0.1.8`)**: Tab **QC** baru untuk memeriksa batch gambar AI secara offline — mendeteksi **Similar Content** antar-batch (otomatis rekomendasikan 1 file **TERBAIK** per kelompok), mengecek resolusi 4 MP+, blur/ketajaman, noise, eksposur, & banding, lengkap dengan **inspeksi zoom 1×–5×** (Gratis maks 3 gambar, **Pro** hingga **30 gambar sekaligus**).
             - **Link Checkout Gumroad Aktif (`v0.1.7`)**: Tombol **Beli Lisensi di Gumroad** kini langsung aktif menuju halaman checkout resmi (tetap bisa dioverride lewat `.env` atau GitHub Secret).
