@@ -460,4 +460,35 @@ class ExampleRobolectricTest {
       )
     )
   }
+
+  @Test
+  fun `detectPcFreeEdition unlocks PC and Waydroid only while keeping Android phones gated`() {
+    assertTrue(
+      com.example.license.ProLicenseManager.detectPcFreeEdition(
+        hasPcFeature = false,
+        hasArcFeature = false,
+        hardware = "waydroid_x86_64",
+        board = "intel",
+        product = "lineage_waydroid_x86_64"
+      )
+    )
+    assertTrue(
+      com.example.license.ProLicenseManager.detectPcFreeEdition(
+        hasPcFeature = true,
+        hasArcFeature = false,
+        hardware = "generic",
+        board = "generic",
+        product = "desktop"
+      )
+    )
+    assertTrue(
+      !com.example.license.ProLicenseManager.detectPcFreeEdition(
+        hasPcFeature = false,
+        hasArcFeature = false,
+        hardware = "mt6789",
+        board = "mt6789",
+        product = "phone"
+      )
+    )
+  }
 }

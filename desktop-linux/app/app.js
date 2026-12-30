@@ -4,7 +4,7 @@
 
   const M = window.StockRenderMarket;
   const MAX_OUTPUT_PIXELS = 64_000_000;
-  const MAX_QC_FILES = 30;
+  const MAX_QC_FILES = 120;
   const SIMILAR_DHASH_THRESHOLD = 10;
 
   let toastTimer = null;
@@ -156,6 +156,11 @@
   document.getElementById("niche-modal").addEventListener("click", (e) => {
     if (e.target.id === "niche-modal") closeNicheModal();
   });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.getElementById("niche-modal").classList.contains("open")) {
+      closeNicheModal();
+    }
+  });
   document.getElementById("modal-copy-kw").addEventListener("click", () => {
     if (currentModalNiche) copyText(currentModalNiche.keywords.join(", "), "Keyword");
   });
@@ -197,7 +202,18 @@
       ...filtered.map((item) =>
         el(
           "article",
-          { class: "niche-card", tabindex: "0", onclick: () => openNicheModal(item) },
+          {
+            class: "niche-card",
+            role: "button",
+            tabindex: "0",
+            onclick: () => openNicheModal(item),
+            onkeydown: (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                openNicheModal(item);
+              }
+            }
+          },
           el("div", { class: "row between" }, statusBadge(item.windowStatus, item.windowLabel), el("span", { class: "small muted", text: `${item.niche.demandScore}/100` })),
           el("h3", { text: item.niche.title }),
           el("p", { text: item.niche.subtitle }),
@@ -384,9 +400,14 @@
     try {
       const loaded = await loadImageFromFile(file);
       if (upscaleSrcUrl) URL.revokeObjectURL(upscaleSrcUrl);
+      upscaleCancelFlag = true;
       upscaleSrcFile = file;
       upscaleSrcImg = loaded.img;
       upscaleSrcUrl = loaded.url;
+      if (upscaleResultCanvas) {
+        upscaleResultCanvas.width = 0;
+        upscaleResultCanvas.height = 0;
+      }
       upscaleResultCanvas = null;
       upRunBtn.disabled = false;
       upDlPng.disabled = true;
@@ -401,7 +422,11 @@
   }
 
   upDrop.addEventListener("click", () => upInput.click());
-  upInput.addEventListener("change", (e) => setUpscaleFile(e.target.files[0]));
+  upInput.addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (file) setUpscaleFile(file);
+  });
   ["dragover", "dragenter"].forEach((ev) => upDrop.addEventListener(ev, (e) => { e.preventDefault(); upDrop.classList.add("dragover"); }));
   ["dragleave", "drop"].forEach((ev) => upDrop.addEventListener(ev, () => upDrop.classList.remove("dragover")));
   upDrop.addEventListener("drop", (e) => {
@@ -411,37 +436,54 @@
   document.getElementById("upscale-scale").addEventListener("change", updateUpscaleEstimate);
   document.getElementById("upscale-tile").addEventListener("change", updateUpscaleEstimate);
 
+  let sharpenScratch = new Uint8ClampedArray(0);
   function applySharpenTile(ctx, width, height, strength) {
     if (strength <= 0) return;
     const imgData = ctx.getImageData(0, 0, width, height);
     const src = imgData.data;
-    const out = new Uint8ClampedArray(src);
+    const len = src.length;
+    if (sharpenScratch.length < len) sharpenScratch = new Uint8ClampedArray(len);
+    const out = sharpenScratch.subarray(0, len);
+    out.set(src);
     const stride = width * 4;
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
-        const i = y * stride + x * 4;
-        for (let c = 0; c < 3; c++) {
-          const center = src[i + c];
-          const avg = (src[i - stride + c] + src[i + stride + c] + src[i - 4 + c] + src[i + 4 + c]) * 0.25;
-          const sharpened = center + (center - avg) * strength;
-          out[i + c] = Math.max(0, Math.min(255, sharpened));
-        }
+    const maxY = height - 1;
+    const maxX = width - 1;
+    for (let y = 1; y < maxY; y++) {
+      let i = y * stride + 4;
+      for (let x = 1; x < maxX; x++, i += 4) {
+        const up = i - stride;
+        const dn = i + stride;
+        const lf = i - 4;
+        const rt = i + 4;
+
+        const r = src[i];
+        const rAvg = (src[up] + src[dn] + src[lf] + src[rt]) * 0.25;
+        out[i] = r + (r - rAvg) * strength;
+
+        const g = src[i + 1];
+        const gAvg = (src[up + 1] + src[dn + 1] + src[lf + 1] + src[rt + 1]) * 0.25;
+        out[i + 1] = g + (g - gAvg) * strength;
+
+        const b = src[i + 2];
+        const bAvg = (src[up + 2] + src[dn + 2] + src[lf + 2] + src[rt + 2]) * 0.25;
+        out[i + 2] = b + (b - bAvg) * strength;
       }
     }
-    imgData.data.set(out);
+    src.set(out);
     ctx.putImageData(imgData, 0, 0);
   }
 
   async function runTiledUpscale() {
     if (!upscaleSrcImg) return;
+    const srcImg = upscaleSrcImg;
     const scale = parseInt(document.getElementById("upscale-scale").value, 10);
     const tileSize = parseInt(document.getElementById("upscale-tile").value, 10);
     const mode = document.getElementById("upscale-mode").value;
     const strength = mode === "sharp" ? 0.85 : mode === "clean" ? 0.3 : 0.55;
     const halo = 4;
 
-    const srcW = upscaleSrcImg.naturalWidth;
-    const srcH = upscaleSrcImg.naturalHeight;
+    const srcW = srcImg.naturalWidth;
+    const srcH = srcImg.naturalHeight;
     const { targetW, targetH, capped } = computeSafeDims(srcW, srcH, scale);
     const scaleX = targetW / srcW;
     const scaleY = targetH / srcH;
@@ -460,74 +502,95 @@
     const pTxt = document.getElementById("upscale-progress-text");
     const pPct = document.getElementById("upscale-progress-pct");
     pBox.style.display = "flex";
+    pBar.style.width = "0%";
+    pPct.textContent = "0%";
 
     const outCanvas = document.createElement("canvas");
-    outCanvas.width = targetW;
-    outCanvas.height = targetH;
-    const outCtx = outCanvas.getContext("2d");
-
     const tileCanvas = document.createElement("canvas");
-    const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true });
+    let finished = false;
+    try {
+      outCanvas.width = targetW;
+      outCanvas.height = targetH;
+      const outCtx = outCanvas.getContext("2d");
+      const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true });
+      if (!outCtx || !tileCtx) throw new Error("Gagal membuat kanvas render di browser.");
 
-    let done = 0;
-    const t0 = performance.now();
+      let done = 0;
+      const t0 = performance.now();
 
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (upscaleCancelFlag) {
-          pTxt.textContent = "Dibatalkan oleh pengguna.";
-          upRunBtn.disabled = false;
-          upCancelBtn.style.display = "none";
-          return;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (upscaleCancelFlag || upscaleSrcImg !== srcImg) {
+            pTxt.textContent = "Dibatalkan.";
+            outCanvas.width = 0;
+            outCanvas.height = 0;
+            return;
+          }
+          const dx = c * tileSize;
+          const dy = r * tileSize;
+          const dw = Math.min(tileSize, targetW - dx);
+          const dh = Math.min(tileSize, targetH - dy);
+
+          const padDx = Math.max(0, dx - halo);
+          const padDy = Math.max(0, dy - halo);
+          const padRight = Math.min(targetW, dx + dw + halo);
+          const padBottom = Math.min(targetH, dy + dh + halo);
+          const padW = padRight - padDx;
+          const padH = padBottom - padDy;
+
+          const sx = Math.max(0, Math.min(srcW - 1, padDx / scaleX));
+          const sy = Math.max(0, Math.min(srcH - 1, padDy / scaleY));
+          const sw = Math.max(1, Math.min(srcW - sx, padW / scaleX));
+          const sh = Math.max(1, Math.min(srcH - sy, padH / scaleY));
+
+          if (tileCanvas.width !== padW) tileCanvas.width = padW;
+          if (tileCanvas.height !== padH) tileCanvas.height = padH;
+          tileCtx.imageSmoothingEnabled = true;
+          tileCtx.imageSmoothingQuality = "high";
+          tileCtx.drawImage(srcImg, sx, sy, sw, sh, 0, 0, padW, padH);
+          applySharpenTile(tileCtx, padW, padH, strength);
+
+          outCtx.drawImage(tileCanvas, dx - padDx, dy - padDy, dw, dh, dx, dy, dw, dh);
+
+          done++;
+          const pct = Math.round((done / totalTiles) * 100);
+          pBar.style.width = `${pct}%`;
+          pPct.textContent = `${pct}%`;
+          pTxt.textContent = `Merender ubin ${done}/${totalTiles} (baris ${r + 1}/${rows}, kolom ${c + 1}/${cols})...`;
+          await new Promise((res) => setTimeout(res, 0));
         }
-        const dx = c * tileSize;
-        const dy = r * tileSize;
-        const dw = Math.min(tileSize, targetW - dx);
-        const dh = Math.min(tileSize, targetH - dy);
+      }
 
-        const padDx = Math.max(0, dx - halo);
-        const padDy = Math.max(0, dy - halo);
-        const padRight = Math.min(targetW, dx + dw + halo);
-        const padBottom = Math.min(targetH, dy + dh + halo);
-        const padW = padRight - padDx;
-        const padH = padBottom - padDy;
-
-        const sx = padDx / scaleX;
-        const sy = padDy / scaleY;
-        const sw = padW / scaleX;
-        const sh = padH / scaleY;
-
-        tileCanvas.width = padW;
-        tileCanvas.height = padH;
-        tileCtx.imageSmoothingEnabled = true;
-        tileCtx.imageSmoothingQuality = "high";
-        tileCtx.drawImage(upscaleSrcImg, sx, sy, sw, sh, 0, 0, padW, padH);
-        applySharpenTile(tileCtx, padW, padH, strength);
-
-        outCtx.drawImage(tileCanvas, dx - padDx, dy - padDy, dw, dh, dx, dy, dw, dh);
-
-        done++;
-        const pct = Math.round((done / totalTiles) * 100);
-        pBar.style.width = `${pct}%`;
-        pPct.textContent = `${pct}%`;
-        pTxt.textContent = `Merender ubin ${done}/${totalTiles} (baris ${r + 1}/${rows}, kolom ${c + 1}/${cols})...`;
-        await new Promise((res) => setTimeout(res, 0));
+      const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
+      if (upscaleResultCanvas) {
+        upscaleResultCanvas.width = 0;
+        upscaleResultCanvas.height = 0;
+      }
+      upscaleResultCanvas = outCanvas;
+      drawPreviewFitted(outCanvas);
+      const mp = ((targetW * targetH) / 1_000_000).toFixed(1);
+      document.getElementById("upscale-meta-badge").textContent = `${targetW}×${targetH} (${mp} MP)`;
+      document.getElementById("upscale-result-info").textContent =
+        `Selesai dalam ${elapsed} dtk • ${cols}×${rows} ubin (${totalTiles} total)${capped ? " • Dibatasi aman 64 MP" : ""}.`;
+      pTxt.textContent = `Selesai! ${totalTiles} ubin berhasil digabung tanpa sambungan.`;
+      finished = true;
+      toast(`Upscale ${scale}× selesai (${targetW}×${targetH}).`);
+    } catch (err) {
+      outCanvas.width = 0;
+      outCanvas.height = 0;
+      pTxt.textContent = `Gagal merender: ${err.message || "memori penuh"}`;
+      toast("Upscale gagal. Coba ukuran ubin lebih kecil atau skala 2×.");
+    } finally {
+      tileCanvas.width = 0;
+      tileCanvas.height = 0;
+      sharpenScratch = new Uint8ClampedArray(0);
+      upRunBtn.disabled = !upscaleSrcImg;
+      upCancelBtn.style.display = "none";
+      if (finished) {
+        upDlPng.disabled = false;
+        upDlJpg.disabled = false;
       }
     }
-
-    const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-    upscaleResultCanvas = outCanvas;
-    drawPreviewFitted(outCanvas);
-    const mp = ((targetW * targetH) / 1_000_000).toFixed(1);
-    document.getElementById("upscale-meta-badge").textContent = `${targetW}×${targetH} (${mp} MP)`;
-    document.getElementById("upscale-result-info").textContent =
-      `Selesai dalam ${elapsed} dtk • ${cols}×${rows} ubin (${totalTiles} total)${capped ? " • Dibatasi aman 64 MP" : ""}.`;
-    pTxt.textContent = `Selesai! ${totalTiles} ubin berhasil digabung tanpa sambungan.`;
-    upRunBtn.disabled = false;
-    upCancelBtn.style.display = "none";
-    upDlPng.disabled = false;
-    upDlJpg.disabled = false;
-    toast(`Upscale ${scale}× selesai (${targetW}×${targetH}).`);
   }
 
   upRunBtn.addEventListener("click", runTiledUpscale);
@@ -538,6 +601,7 @@
     const base = (upscaleSrcFile?.name || "stockrender").replace(/\.[^.]+$/, "");
     upscaleResultCanvas.toBlob((blob) => {
       if (blob) downloadBlob(blob, `${base}-upscaled.${ext}`);
+      else toast("Gagal mengekspor gambar. Coba format JPG atau skala lebih kecil.");
     }, mime, quality);
   }
   upDlPng.addEventListener("click", () => exportUpscaled("image/png", "png"));
@@ -743,24 +807,43 @@
   }
 
   async function addQcFiles(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/")).slice(0, MAX_QC_FILES - qcItems.length);
+    const remaining = MAX_QC_FILES - qcItems.length;
+    if (remaining <= 0) {
+      toast(`Batas ${MAX_QC_FILES} gambar per sesi tercapai. Bersihkan daftar terlebih dahulu.`);
+      return;
+    }
+    const imageFiles = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
+    const files = imageFiles.slice(0, remaining);
     if (!files.length) return;
+    let okCount = 0;
     for (const file of files) {
       try {
         const loaded = await loadImageFromFile(file);
         const metrics = analyzeImageMetrics(loaded.img);
         qcItems.push({ file, name: file.name, thumbUrl: loaded.url, ...metrics });
+        okCount++;
       } catch (err) {
         toast(err.message);
       }
     }
     clusterQcItems();
     renderQc();
-    toast(`${files.length} gambar selesai diperiksa.`);
+    if (okCount > 0) {
+      const skipped = imageFiles.length - files.length;
+      toast(
+        skipped > 0
+          ? `${okCount} gambar diperiksa (${skipped} dilewati, batas ${MAX_QC_FILES}).`
+          : `${okCount} gambar selesai diperiksa.`
+      );
+    }
   }
 
   qcDrop.addEventListener("click", () => qcInput.click());
-  qcInput.addEventListener("change", (e) => addQcFiles(e.target.files));
+  qcInput.addEventListener("change", (e) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (files.length) addQcFiles(files);
+  });
   ["dragover", "dragenter"].forEach((ev) => qcDrop.addEventListener(ev, (e) => { e.preventDefault(); qcDrop.classList.add("dragover"); }));
   ["dragleave", "drop"].forEach((ev) => qcDrop.addEventListener(ev, () => qcDrop.classList.remove("dragover")));
   qcDrop.addEventListener("drop", (e) => {
@@ -833,8 +916,23 @@ requestAnimationFrame(draw)}draw();
 
   const studioCode = document.getElementById("studio-code");
   const studioPreview = document.getElementById("studio-preview");
-  function runStudioPreview() {
-    studioPreview.srcdoc = studioCode.value;
+  async function runStudioPreview() {
+    const html = studioCode.value;
+    try {
+      const resp = await fetch("/api/sandbox-preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-StockRender-Local": "1"
+        },
+        body: html
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      studioPreview.removeAttribute("srcdoc");
+      studioPreview.src = `/sandbox/preview?t=${Date.now()}`;
+    } catch {
+      studioPreview.srcdoc = html;
+    }
   }
   document.getElementById("studio-template").addEventListener("change", (e) => {
     studioCode.value = TEMPLATES[e.target.value] || TEMPLATES.waves;

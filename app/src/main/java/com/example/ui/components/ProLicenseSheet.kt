@@ -147,10 +147,10 @@ fun ProLicenseSheet(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (licenseState.isPro) {
-                                    "Semua fitur mastering & shader terbuka"
-                                } else {
-                                    "Lisensi tertutup • Bayar sekali via Gumroad"
+                                text = when {
+                                    licenseState.isPcFreeEdition -> "PC Edition • Semua fitur terbuka 100% gratis"
+                                    licenseState.isPro -> "Semua fitur mastering & shader terbuka"
+                                    else -> "Lisensi tertutup • Bayar sekali via Gumroad"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -158,7 +158,11 @@ fun ProLicenseSheet(
                         }
                     }
                     SpecPill(
-                        text = if (licenseState.isPro) "PRO AKTIF" else "GRATIS",
+                        text = when {
+                            licenseState.isPcFreeEdition -> "PC FULL FREE"
+                            licenseState.isPro -> "PRO AKTIF"
+                            else -> "GRATIS"
+                        },
                         accent = licenseState.isPro
                     )
                 }
@@ -238,13 +242,24 @@ fun ProLicenseSheet(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = "Lisensi Terverifikasi",
+                                text = if (licenseState.isPcFreeEdition) {
+                                    "Edisi PC / Waydroid Aktif (Full Free)"
+                                } else {
+                                    "Lisensi Terverifikasi"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SignalPass,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        if (licenseState.emailMasked.isNotBlank()) {
+                        if (licenseState.isPcFreeEdition) {
+                            Text(
+                                text = "Semua fitur Pro (4K, 60 fps, Color Grading, Upscale 4×, Riset Pasar H-60, QC 30 file & Ekspor CSV) terbuka gratis khusus di PC.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (licenseState.emailMasked.isNotBlank() && !licenseState.isPcFreeEdition) {
                             Text(
                                 text = "Akun: ${licenseState.emailMasked}",
                                 style = MonoSpecStyle,
@@ -269,11 +284,12 @@ fun ProLicenseSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
+                        if (!licenseState.isPcFreeEdition) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
                                 onClick = onRevalidate,
                                 enabled = !licenseState.isVerifying,
                                 modifier = Modifier
@@ -305,6 +321,7 @@ fun ProLicenseSheet(
                                     .testTag("pro_deactivate_button")
                             ) {
                                 Text("Lepas Lisensi", color = SignalFail)
+                            }
                             }
                         }
                     }

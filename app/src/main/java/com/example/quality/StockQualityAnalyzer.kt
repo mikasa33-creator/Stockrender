@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -43,7 +44,7 @@ object StockQualityAnalyzer {
             error("Format gambar tidak terbaca.")
         }
 
-        val working = decodeSampledBitmap(context, uri, ANALYSIS_MAX_SIDE)
+        val working = decodeSampledBitmap(context, uri, ANALYSIS_MAX_SIDE, knownW = origW, knownH = origH)
             ?: error("Gagal mendekode gambar untuk analisis.")
 
         val pixels = IntArray(working.width * working.height)
@@ -108,10 +109,15 @@ object StockQualityAnalyzer {
 
         val bestSim = IntArray(n) { 0 }
         val bestPeer = arrayOfNulls<String>(n)
+        // Cache pairwise similarity once so cluster max-similarity lookup doesn't recompute O(k²) work
+        val simMatrix = IntArray(n * n)
 
         for (i in 0 until n) {
+            val rowOff = i * n
             for (j in i + 1 until n) {
                 val sim = computeSimilarityPercent(reports[i].metrics, reports[j].metrics)
+                simMatrix[rowOff + j] = sim
+                simMatrix[j * n + i] = sim
                 if (sim > bestSim[i]) {
                     bestSim[i] = sim
                     bestPeer[i] = reports[j].displayName
@@ -144,11 +150,9 @@ object StockQualityAnalyzer {
                 winnerByIndex.add(winnerIdx)
                 var maxPairSim = 0
                 for (a in group.indices) {
+                    val rowOff = group[a] * n
                     for (b in a + 1 until group.size) {
-                        val s = computeSimilarityPercent(
-                            reports[group[a]].metrics,
-                            reports[group[b]].metrics
-                        )
+                        val s = simMatrix[rowOff + group[b]]
                         if (s > maxPairSim) maxPairSim = s
                     }
                 }
@@ -206,7 +210,7 @@ object StockQualityAnalyzer {
             m.megapixels >= 2.0 -> QcIssueSeverity.WARN
             else -> QcIssueSeverity.FAIL
         }
-        val mpLabel = String.format("%.1f MP", m.megapixels)
+        val mpLabel = String.format(Locale.US, "%.1f MP", m.megapixels)
         issues.add(
             QcMetricIssue(
                 label = "Resolusi",
@@ -263,8 +267,8 @@ object StockQualityAnalyzer {
             else -> QcIssueSeverity.FAIL
         }
         val expDetail = when {
-            m.highlightClipPercent >= 12.0 -> "Highlight pecah ${String.format("%.1f", m.highlightClipPercent)}% (overexposed)"
-            m.shadowClipPercent >= 12.0 -> "Shadow pekat ${String.format("%.1f", m.shadowClipPercent)}% (underexposed)"
+            m.highlightClipPercent >= 12.0 -> "Highlight pecah ${String.format(Locale.US, "%.1f", m.highlightClipPercent)}% (overexposed)"
+            m.shadowClipPercent >= 12.0 -> "Shadow pekat ${String.format(Locale.US, "%.1f", m.shadowClipPercent)}% (underexposed)"
             expSeverity == QcIssueSeverity.PASS -> "Pencahayaan seimbang (luma ${m.meanLuma})"
             else -> "Periksa kontras gelap/terang (luma ${m.meanLuma})"
         }
@@ -308,7 +312,6 @@ object StockQualityAnalyzer {
         if (m.sharpnessScore < 20) total = min(total, 45)
 
         val hasFail = issues.any { it.severity == QcIssueSeverity.FAIL }
-        val hasWarn = issues.any { it.severity == QcIssueSeverity.WARN }
 
         val verdict = when {
             total < 50 || resSeverity == QcIssueSeverity.FAIL || (hasFail && sharpSeverity == QcIssueSeverity.FAIL) -> QcVerdict.REJECT_RISK
@@ -473,15 +476,30 @@ object StockQualityAnalyzer {
         return hash
     }
 
-    private fun decodeSampledBitmap(context: Context, uri: Uri, maxSide: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    private fun decodeSampledBitmap(
+        context: Context,
+        uri: Uri,
+        maxSide: Int,
+        knownW: Int = -1,
+        knownH: Int = -1
+    ): Bitmap? {
+        val srcW: Int
+        val srcH: Int
+        if (knownW > 0 && knownH > 0) {
+            srcW = knownW
+            srcH = knownH
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            } ?: return null
+            srcW = bounds.outWidth
+            srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+        }
 
         var inSampleSize = 1
-        while (max(bounds.outWidth, bounds.outHeight) / inSampleSize > maxSide * 2) {
+        while (max(srcW, srcH) / inSampleSize > maxSide * 2) {
             inSampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply {

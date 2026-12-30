@@ -21,9 +21,13 @@ object ShareHelper {
     }
 
     suspend fun shareCsv(context: Context, csvContent: String, fileName: String = "adobe_stock_metadata.csv") {
+        val safeName = File(fileName).name
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "adobe_stock_metadata.csv" }
+            .let { if (it.endsWith(".csv", ignoreCase = true)) it else "$it.csv" }
         val uri = withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val file = File(dir, fileName)
+            val file = File(dir, safeName)
             file.writeText(csvContent, Charsets.UTF_8)
             FileProvider.getUriForFile(
                 context,
@@ -37,7 +41,10 @@ object ShareHelper {
             putExtra(Intent.EXTRA_SUBJECT, "Metadata CSV Adobe Stock")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Ekspor CSV Adobe Stock"))
+        val chooser = Intent.createChooser(intent, "Ekspor CSV Adobe Stock").apply {
+            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 
     fun shareImage(context: Context, uriString: String, title: String, mimeType: String) {

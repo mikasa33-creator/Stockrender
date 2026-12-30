@@ -61,6 +61,16 @@ SYSTEM_INFO: Dict[str, object] = {
 }
 
 
+# In-memory buffer for the HTML Studio sandbox iframe (strictly loopback, zero disk writes).
+_SANDBOX_LOCK = threading.Lock()
+_SANDBOX_HTML: bytes = b"<!doctype html><html><body style='margin:0;background:#0a0b0e'></body></html>"
+_MAX_SANDBOX_BYTES = 512 * 1024
+
+
+def _strip_hex_prefix(value: str) -> str:
+    return value[2:] if value.startswith("0x") else value
+
+
 def detect_gpu_profile() -> Dict[str, object]:
     """Detect Intel Ivy Bridge / older Gen7 GPUs where Mesa ANV Vulkan is incomplete."""
     gpu_labels: List[str] = []
@@ -80,8 +90,8 @@ def detect_gpu_profile() -> Dict[str, object]:
                 device = device_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
             except OSError:
                 continue
-            vendor_hex = vendor.removeprefix("0x")
-            device_hex = device.removeprefix("0x")
+            vendor_hex = _strip_hex_prefix(vendor)
+            device_hex = _strip_hex_prefix(device)
             if vendor_hex == "8086":
                 if device_hex in IVY_BRIDGE_INTEL_PCI_IDS:
                     gpu_labels.append(f"Intel Ivy Bridge (0x{device_hex})")
@@ -175,7 +185,7 @@ def render_mode_label(render_mode: str) -> str:
 
 
 class StockRenderRequestHandler(http.server.SimpleHTTPRequestHandler):
-    """Static handler with strict security headers, no directory listings, and local system-info API."""
+    """Static handler with strict security headers, no directory listings, and local API."""
 
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -187,8 +197,46 @@ class StockRenderRequestHandler(http.server.SimpleHTTPRequestHandler):
         ".json": "application/json; charset=utf-8",
     }
 
+    def _send_security_headers(self, is_sandbox: bool = False) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        if is_sandbox:
+            # Dedicated CSP for the sandboxed iframe (allow-scripts without allow-same-origin)
+            # so user HTML/JS animations execute cleanly with zero access to host or network.
+            csp = (
+                "default-src 'none'; "
+                "script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; "
+                "img-src data: blob:; "
+                "media-src blob:; "
+                "connect-src 'none'; "
+                "object-src 'none'; "
+                "base-uri 'none';"
+            )
+        else:
+            csp = (
+                "default-src 'self' data: blob:; "
+                "script-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; "
+                "media-src 'self' blob:; "
+                "frame-src 'self' blob: data:; "
+                "connect-src 'self'; "
+                "object-src 'none'; "
+                "base-uri 'none';"
+            )
+        self.send_header("Content-Security-Policy", csp)
+
+    def end_headers(self) -> None:
+        route = self.path.split("?", 1)[0]
+        self._send_security_headers(is_sandbox=(route == "/sandbox/preview"))
+        super().end_headers()
+
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/api/system-info":
+        global _SANDBOX_HTML
+        route = self.path.split("?", 1)[0]
+        if route == "/api/system-info":
             payload = json.dumps(SYSTEM_INFO, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -196,30 +244,47 @@ class StockRenderRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/sandbox/preview":
+            with _SANDBOX_LOCK:
+                payload = _SANDBOX_HTML
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         super().do_GET()
+
+    def do_POST(self):
+        global _SANDBOX_HTML
+        route = self.path.split("?", 1)[0]
+        if route != "/api/sandbox-preview":
+            self.send_error(404, "Not found")
+            return
+        if self.headers.get("X-StockRender-Local") != "1":
+            self.send_error(403, "Forbidden")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_error(400, "Invalid Content-Length")
+            return
+        if length < 0 or length > _MAX_SANDBOX_BYTES:
+            self.send_error(413, "Payload too large")
+            return
+        body = self.rfile.read(length)
+        with _SANDBOX_LOCK:
+            _SANDBOX_HTML = body
+        ok = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(ok)))
+        self.end_headers()
+        self.wfile.write(ok)
 
     def list_directory(self, path: str | os.PathLike[str]):
         self.send_error(404, "Not found")
         return None
-
-    def end_headers(self) -> None:
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
-        # Allow connect-src 'self' only for GET /api/system-info on 127.0.0.1.
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self' data: blob:; "
-            "script-src 'self'; "
-            "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob:; "
-            "media-src 'self' blob:; "
-            "frame-src 'self' blob: data:; "
-            "connect-src 'self'; "
-            "object-src 'none'; "
-            "base-uri 'none';",
-        )
-        super().end_headers()
 
     def log_message(self, format: str, *args) -> None:
         if os.environ.get("STOCKRENDER_DEBUG") == "1":

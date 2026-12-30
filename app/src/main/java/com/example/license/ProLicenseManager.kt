@@ -1,6 +1,8 @@
 package com.example.license
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -26,6 +28,7 @@ import javax.net.ssl.HttpsURLConnection
 
 data class ProLicenseState(
     val isPro: Boolean = false,
+    val isPcFreeEdition: Boolean = false,
     val isVerifying: Boolean = false,
     val isConfigured: Boolean = false,
     val checkoutUrl: String = "",
@@ -53,6 +56,18 @@ class ProLicenseManager private constructor(context: Context) {
         .takeIf { it.startsWith("https://", ignoreCase = true) }
         .orEmpty()
 
+    private val isPcFreeEdition: Boolean = runCatching {
+        val pm = appContext.packageManager
+        detectPcFreeEdition(
+            hasPcFeature = pm.hasSystemFeature(PackageManager.FEATURE_PC),
+            hasArcFeature = pm.hasSystemFeature("org.chromium.arc") ||
+                pm.hasSystemFeature("org.chromium.arc.device_management"),
+            hardware = Build.HARDWARE.orEmpty(),
+            board = Build.BOARD.orEmpty(),
+            product = Build.PRODUCT.orEmpty()
+        )
+    }.getOrDefault(false)
+
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<ProLicenseState> = _state.asStateFlow()
 
@@ -60,6 +75,15 @@ class ProLicenseManager private constructor(context: Context) {
         get() = _state.value.isPro
 
     private fun loadInitialState(): ProLicenseState {
+        if (isPcFreeEdition) {
+            return ProLicenseState(
+                isPro = true,
+                isPcFreeEdition = true,
+                isConfigured = true,
+                checkoutUrl = "",
+                emailMasked = "Edisi PC • Full Free"
+            )
+        }
         val record = readEncryptedRecord()
         val now = System.currentTimeMillis()
         val configured = productId.isNotBlank()
@@ -71,6 +95,7 @@ class ProLicenseManager private constructor(context: Context) {
 
         return ProLicenseState(
             isPro = validOffline,
+            isPcFreeEdition = false,
             isConfigured = configured,
             checkoutUrl = checkoutUrl,
             emailMasked = record?.emailMasked.orEmpty(),
@@ -185,6 +210,19 @@ class ProLicenseManager private constructor(context: Context) {
      * Revokes Pro immediately if Gumroad reports refunded, chargebacked, disputed, or invalid.
      */
     suspend fun revalidateStoredLicense(showFeedback: Boolean = false) {
+        if (isPcFreeEdition) {
+            if (showFeedback) {
+                _state.update {
+                    it.copy(
+                        isPro = true,
+                        isPcFreeEdition = true,
+                        feedbackMessage = "Mode PC Edition: semua fitur aktif gratis tanpa lisensi.",
+                        feedbackIsError = false
+                    )
+                }
+            }
+            return
+        }
         val record = readEncryptedRecord() ?: run {
             if (showFeedback) {
                 _state.update {
@@ -260,6 +298,7 @@ class ProLicenseManager private constructor(context: Context) {
     }
 
     fun deactivateLocalLicense() {
+        if (isPcFreeEdition) return
         clearStoredLicense(message = "Lisensi Pro dilepas dari perangkat ini.")
     }
 
@@ -499,6 +538,18 @@ class ProLicenseManager private constructor(context: Context) {
             val trimmed = raw.trim()
             if (trimmed.length <= 8) return "••••"
             return "${trimmed.take(4)}••••${trimmed.takeLast(4)}"
+        }
+
+        internal fun detectPcFreeEdition(
+            hasPcFeature: Boolean,
+            hasArcFeature: Boolean,
+            hardware: String,
+            board: String,
+            product: String
+        ): Boolean {
+            if (hasPcFeature || hasArcFeature) return true
+            val fp = "$hardware $board $product".lowercase()
+            return fp.contains("waydroid") || fp.contains("bliss")
         }
 
         internal fun maskEmail(raw: String): String {

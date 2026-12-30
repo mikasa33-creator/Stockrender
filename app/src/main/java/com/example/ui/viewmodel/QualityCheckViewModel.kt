@@ -16,6 +16,7 @@ import com.example.quality.StockQualityAnalyzer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,24 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
 
     private var analyzeJob: Job? = null
     private var zoomJob: Job? = null
+    private var clusterJob: Job? = null
+
+    private fun scheduleSafeRecycle(vararg candidates: Bitmap?) {
+        val toRecycle = candidates.filterNotNull().distinct()
+        if (toRecycle.isEmpty()) return
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            delay(180L)
+            val state = _uiState.value
+            val active = HashSet<Bitmap>(state.reports.size + 1)
+            state.reports.forEach { it.thumbnail?.let(active::add) }
+            state.zoomBitmap?.let(active::add)
+            toRecycle.forEach { bmp ->
+                if (bmp !in active && !bmp.isRecycled) {
+                    runCatching { bmp.recycle() }
+                }
+            }
+        }
+    }
 
     fun clearMessage() {
         _uiState.update { it.copy(message = null) }
@@ -67,8 +86,9 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
         }
 
         analyzeJob?.cancel()
-        // Recycle old thumbnails before starting a new batch
+        clusterJob?.cancel()
         val oldReports = _uiState.value.reports
+        val oldZoom = _uiState.value.zoomBitmap
         _uiState.update {
             it.copy(
                 isAnalyzing = true,
@@ -87,9 +107,10 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
                 }
             )
         }
-        oldReports.forEach { rep ->
-            rep.thumbnail?.takeIf { !it.isRecycled }?.recycle()
-        }
+        val toRecycle = ArrayList<Bitmap>(oldReports.size + 1)
+        oldReports.forEach { it.thumbnail?.let(toRecycle::add) }
+        oldZoom?.let(toRecycle::add)
+        scheduleSafeRecycle(*toRecycle.toTypedArray())
 
         analyzeJob = viewModelScope.launch {
             try {
@@ -159,22 +180,20 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
     fun setSensitivity(sensitivity: SimilaritySensitivity) {
         val current = _uiState.value
         if (current.sensitivity == sensitivity) return
-        if (current.reports.isEmpty()) {
-            _uiState.update { it.copy(sensitivity = sensitivity) }
-            return
-        }
-        val (clustered, clusters) = StockQualityAnalyzer.applySimilarityClustering(
-            current.reports,
-            sensitivity.thresholdPercent
-        )
-        val summary = StockQualityAnalyzer.summarize(clustered, clusters)
-        _uiState.update {
-            it.copy(
-                sensitivity = sensitivity,
-                reports = clustered,
-                clusters = clusters,
-                summary = summary
-            )
+        _uiState.update { it.copy(sensitivity = sensitivity) }
+        if (current.reports.isEmpty()) return
+        clusterJob?.cancel()
+        val snapshot = current.reports
+        clusterJob = viewModelScope.launch {
+            val (clustered, clusters) = withContext(Dispatchers.Default) {
+                StockQualityAnalyzer.applySimilarityClustering(snapshot, sensitivity.thresholdPercent)
+            }
+            val summary = StockQualityAnalyzer.summarize(clustered, clusters)
+            _uiState.update { latest ->
+                if (latest.sensitivity == sensitivity && latest.reports.size == snapshot.size) {
+                    latest.copy(reports = clustered, clusters = clusters, summary = summary)
+                } else latest
+            }
         }
     }
 
@@ -184,32 +203,45 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
 
     fun removeAsset(id: String) {
         val current = _uiState.value
-        val removed = current.reports.find { it.id == id }
+        val removed = current.reports.find { it.id == id } ?: return
         val remaining = current.reports.filterNot { it.id == id }
-        val (clustered, clusters) = StockQualityAnalyzer.applySimilarityClustering(
-            remaining,
-            current.sensitivity.thresholdPercent
-        )
-        val summary = StockQualityAnalyzer.summarize(clustered, clusters)
+        val sensThreshold = current.sensitivity.thresholdPercent
+        val removedZoom = if (current.selectedForZoom?.id == id) current.zoomBitmap else null
         _uiState.update {
             it.copy(
-                reports = clustered,
-                clusters = clusters,
-                summary = summary,
-                selectedForZoom = if (it.selectedForZoom?.id == id) null else it.selectedForZoom
+                reports = remaining,
+                selectedForZoom = if (it.selectedForZoom?.id == id) null else it.selectedForZoom,
+                zoomBitmap = if (it.selectedForZoom?.id == id) null else it.zoomBitmap
             )
         }
-        removed?.thumbnail?.takeIf { !it.isRecycled }?.recycle()
+        scheduleSafeRecycle(removed.thumbnail, removedZoom)
+        clusterJob?.cancel()
+        clusterJob = viewModelScope.launch {
+            val (clustered, clusters) = withContext(Dispatchers.Default) {
+                StockQualityAnalyzer.applySimilarityClustering(remaining, sensThreshold)
+            }
+            val summary = StockQualityAnalyzer.summarize(clustered, clusters)
+            _uiState.update { latest ->
+                if (latest.reports.size == remaining.size && latest.sensitivity.thresholdPercent == sensThreshold) {
+                    latest.copy(reports = clustered, clusters = clusters, summary = summary)
+                } else latest
+            }
+        }
     }
 
     fun clearBatch() {
         analyzeJob?.cancel()
-        closeZoomInspector()
+        clusterJob?.cancel()
+        zoomJob?.cancel()
         val old = _uiState.value.reports
+        val oldZoom = _uiState.value.zoomBitmap
         _uiState.update {
             QualityCheckUiState(sensitivity = it.sensitivity)
         }
-        old.forEach { it.thumbnail?.takeIf { b -> !b.isRecycled }?.recycle() }
+        val toRecycle = ArrayList<Bitmap>(old.size + 1)
+        old.forEach { it.thumbnail?.let(toRecycle::add) }
+        oldZoom?.let(toRecycle::add)
+        scheduleSafeRecycle(*toRecycle.toTypedArray())
     }
 
     fun openZoomInspector(report: QcAssetReport) {
@@ -222,9 +254,7 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
                 isLoadingZoom = true
             )
         }
-        if (oldZoom != null && !oldZoom.isRecycled) {
-            runCatching { oldZoom.recycle() }
-        }
+        scheduleSafeRecycle(oldZoom)
         zoomJob = viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 StockQualityAnalyzer.decodeForZoomInspector(getApplication(), report.uri)
@@ -234,7 +264,7 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
                     if (it.selectedForZoom?.id == report.id) {
                         it.copy(zoomBitmap = bmp, isLoadingZoom = false)
                     } else {
-                        if (!bmp.isRecycled) bmp.recycle()
+                        scheduleSafeRecycle(bmp)
                         it
                     }
                 }
@@ -255,9 +285,7 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update {
             it.copy(selectedForZoom = null, zoomBitmap = null, isLoadingZoom = false)
         }
-        if (oldZoom != null && !oldZoom.isRecycled) {
-            runCatching { oldZoom.recycle() }
-        }
+        scheduleSafeRecycle(oldZoom)
     }
 
     fun filteredReports(state: QualityCheckUiState = _uiState.value): List<QcAssetReport> {
@@ -282,6 +310,7 @@ class QualityCheckViewModel(application: Application) : AndroidViewModel(applica
 
     override fun onCleared() {
         analyzeJob?.cancel()
+        clusterJob?.cancel()
         zoomJob?.cancel()
         _uiState.value.reports.forEach { it.thumbnail?.takeIf { b -> !b.isRecycled }?.recycle() }
         _uiState.value.zoomBitmap?.takeIf { !it.isRecycled }?.recycle()

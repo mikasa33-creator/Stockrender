@@ -1201,22 +1201,24 @@ object GpuImageUpscaler {
                 val pW = patch[cY + cx0]
                 val pE = patch[cY + cx2]
 
-                val nR = ((pN ushr 16) and 0xFF) / 255f; val nG = ((pN ushr 8) and 0xFF) / 255f; val nB = (pN and 0xFF) / 255f
-                val sR = ((pS ushr 16) and 0xFF) / 255f; val sG = ((pS ushr 8) and 0xFF) / 255f; val sB = (pS and 0xFF) / 255f
-                val wR = ((pW ushr 16) and 0xFF) / 255f; val wG = ((pW ushr 8) and 0xFF) / 255f; val wB = (pW and 0xFF) / 255f
-                val eR = ((pE ushr 16) and 0xFF) / 255f; val eG = ((pE ushr 8) and 0xFF) / 255f; val eB = (pE and 0xFF) / 255f
+                val inv255 = 1f / 255f
+                val nR = ((pN ushr 16) and 0xFF) * inv255; val nG = ((pN ushr 8) and 0xFF) * inv255; val nB = (pN and 0xFF) * inv255
+                val sR = ((pS ushr 16) and 0xFF) * inv255; val sG = ((pS ushr 8) and 0xFF) * inv255; val sB = (pS and 0xFF) * inv255
+                val wR = ((pW ushr 16) and 0xFF) * inv255; val wG = ((pW ushr 8) and 0xFF) * inv255; val wB = (pW and 0xFF) * inv255
+                val eR = ((pE ushr 16) and 0xFF) * inv255; val eG = ((pE ushr 8) and 0xFF) * inv255; val eB = (pE and 0xFF) * inv255
 
-                var cR = (r / 255f).coerceIn(0f, 1f)
-                var cG = (g / 255f).coerceIn(0f, 1f)
-                var cB = (b / 255f).coerceIn(0f, 1f)
+                var cR = (r * inv255).coerceIn(0f, 1f)
+                var cG = (g * inv255).coerceIn(0f, 1f)
+                var cB = (b * inv255).coerceIn(0f, 1f)
 
                 if (denoise > 0f) {
                     val lC = 0.2126f * cR + 0.7152f * cG + 0.0722f * cB
                     val dScale = denoise * 0.65f
-                    val wn = (1f - (abs(0.2126f * nR + 0.7152f * nG + 0.0722f * nB - lC) / thresh)).coerceIn(0f, 1f) * dScale
-                    val ws = (1f - (abs(0.2126f * sR + 0.7152f * sG + 0.0722f * sB - lC) / thresh)).coerceIn(0f, 1f) * dScale
-                    val ww = (1f - (abs(0.2126f * wR + 0.7152f * wG + 0.0722f * wB - lC) / thresh)).coerceIn(0f, 1f) * dScale
-                    val we = (1f - (abs(0.2126f * eR + 0.7152f * eG + 0.0722f * eB - lC) / thresh)).coerceIn(0f, 1f) * dScale
+                    val invThresh = 1f / thresh
+                    val wn = (1f - (abs(0.2126f * nR + 0.7152f * nG + 0.0722f * nB - lC) * invThresh)).coerceIn(0f, 1f) * dScale
+                    val ws = (1f - (abs(0.2126f * sR + 0.7152f * sG + 0.0722f * sB - lC) * invThresh)).coerceIn(0f, 1f) * dScale
+                    val ww = (1f - (abs(0.2126f * wR + 0.7152f * wG + 0.0722f * wB - lC) * invThresh)).coerceIn(0f, 1f) * dScale
+                    val we = (1f - (abs(0.2126f * eR + 0.7152f * eG + 0.0722f * eB - lC) * invThresh)).coerceIn(0f, 1f) * dScale
                     val norm = 1f / (1f + wn + ws + ww + we)
                     cR = (cR + nR * wn + sR * ws + wR * ww + eR * we) * norm
                     cG = (cG + nG * wn + sG * ws + wG * ww + eG * we) * norm
@@ -1244,7 +1246,7 @@ object GpuImageUpscaler {
                 val ri = (fR * 255f + 0.5f).toInt().coerceIn(0, 255)
                 val gi = (fG * 255f + 0.5f).toInt().coerceIn(0, 255)
                 val bi = (fB * 255f + 0.5f).toInt().coerceIn(0, 255)
-                dst[dstRow + lx] = Color.rgb(ri, gi, bi)
+                dst[dstRow + lx] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
             }
         }
     }
@@ -1268,7 +1270,7 @@ object GpuImageUpscaler {
             if (bitmap.isRecycled) {
                 error("Gambar hasil sudah dibersihkan dari memori. Silakan upscale ulang.")
             }
-            val safeStem = baseName.lowercase()
+            val safeStem = baseName.lowercase(java.util.Locale.US)
                 .replace(Regex("[^a-z0-9_-]+"), "_")
                 .trim('_')
                 .ifBlank { "stockrender_upscale" }

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 sealed interface UpscaleStatus {
     data object Idle : UpscaleStatus
@@ -58,14 +59,18 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<UpscaleUiState> = _uiState.asStateFlow()
 
     private var upscaleJob: Job? = null
+    private var pickJob: Job? = null
 
     fun clearMessage() {
         _uiState.update { it.copy(message = null) }
     }
 
     fun pickImage(uri: Uri) {
-        upscaleJob?.cancel()
-        viewModelScope.launch {
+        val previousUpscale = upscaleJob
+        previousUpscale?.cancel()
+        upscaleJob = null
+        pickJob?.cancel()
+        pickJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 GpuImageUpscaler.decodeBoundedBitmap(
                     context = getApplication(),
@@ -87,7 +92,12 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                         message = "Gambar dimuat (${bmp.width}×${bmp.height} px)."
                     )
                 }
-                scheduleSafeRecycle(prevSource, prevDone?.outputBitmap, prevDone?.previewBitmap)
+                scheduleSafeRecycle(
+                    waitForJob = previousUpscale,
+                    prevSource,
+                    prevDone?.outputBitmap,
+                    prevDone?.previewBitmap
+                )
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(message = "Gagal memuat gambar: ${err.localizedMessage ?: "format tidak didukung"}")
@@ -96,10 +106,11 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun scheduleSafeRecycle(vararg candidates: Bitmap?) {
+    private fun scheduleSafeRecycle(waitForJob: Job? = null, vararg candidates: Bitmap?) {
         val toRecycle = candidates.filterNotNull().distinct()
         if (toRecycle.isEmpty()) return
         viewModelScope.launch(Dispatchers.Main.immediate) {
+            waitForJob?.join()
             // Wait a couple of frames so Compose stops drawing the old ImageBitmap before recycle()
             delay(180L)
             val state = _uiState.value
@@ -181,7 +192,8 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
             enforceFreeLimitsIfNeeded()
         }
 
-        upscaleJob?.cancel()
+        val previousUpscale = upscaleJob
+        previousUpscale?.cancel()
         val prevDone = (current.status as? UpscaleStatus.Done)?.result
         _uiState.update {
             it.copy(
@@ -192,7 +204,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
         }
         // Release previous huge 4× output & preview bitmaps immediately after leaving Done state
         // so running 4× repeatedly never doubles peak RAM
-        scheduleSafeRecycle(prevDone?.outputBitmap, prevDone?.previewBitmap)
+        scheduleSafeRecycle(waitForJob = previousUpscale, prevDone?.outputBitmap, prevDone?.previewBitmap)
 
         upscaleJob = viewModelScope.launch {
             try {
@@ -212,7 +224,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                     }
                 )
                 res.onSuccess { upscaleResult ->
-                    val sec = "%.2f".format(upscaleResult.elapsedMs / 1000.0)
+                    val sec = String.format(Locale.US, "%.2f", upscaleResult.elapsedMs / 1000.0)
                     val tileSuffix = if (upscaleResult.tileGridLabel.isNotBlank()) {
                         " • ${upscaleResult.tileGridLabel} ubin"
                     } else ""
@@ -288,6 +300,7 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        pickJob?.cancel()
         upscaleJob?.cancel()
         val state = _uiState.value
         val done = (state.status as? UpscaleStatus.Done)?.result
