@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=StockRender
+GenericName=Adobe Stock Studio
+Comment=Riset Pasar H-60, Upscale Ubin 2D, QC Anti-Similar & Studio HTML untuk Linux
+Exec=stockrender
+Icon=stockrender
+Terminal=false
+Categories=Graphics;AudioVideo;Development;
+Keywords=stock;adobe;upscale;qc;html;render;video;ivybridge;opengl;
+StartupWMClass=StockRender
+Actions=CompatGL;Software;
+
+[Desktop Action CompatGL]
+Name=Mode Aman OpenGL (Ivy Bridge / Non-Vulkan)
+Exec=stockrender --compat
+
+[Desktop Action Software]
+Name=Mode Software CPU (Anti-Crash GPU)
+Exec=stockrender --software

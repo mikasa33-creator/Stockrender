@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Settings
@@ -306,6 +307,58 @@ fun StudioScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Market Research Radar H-60 quick entry banner
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = StudioSurface,
+                        border = BorderStroke(1.dp, TallyAmber.copy(alpha = 0.45f)),
+                        onClick = { viewModel.openMarketSheet() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("studio_open_market_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(TallyAmberContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Insights,
+                                    contentDescription = "Riset Pasar",
+                                    tint = TallyAmber,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.market_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.market_studio_entry),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            SpecPill("H-60", accent = true)
                         }
                     }
                 }

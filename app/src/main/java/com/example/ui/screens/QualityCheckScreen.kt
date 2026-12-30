@@ -27,11 +27,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -49,18 +52,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.net.Uri
 import com.example.R
+import com.example.market.AppliedMetadataPack
+import com.example.market.MarketResearchEngine
+import com.example.video.ShareHelper
+import kotlinx.coroutines.launch
 import com.example.quality.QcAssetReport
 import com.example.quality.QcCluster
 import com.example.quality.QcFilter
@@ -92,10 +102,15 @@ fun QualityCheckScreen(
     uiState: QualityCheckUiState,
     isPro: Boolean,
     viewModel: QualityCheckViewModel,
+    appliedMetadataPack: AppliedMetadataPack? = null,
+    onOpenMarketResearch: () -> Unit = {},
+    onSendToUpscale: (Uri) -> Unit = {},
     onRequirePro: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = QualityCheckViewModel.PRO_MAX_BATCH)
     ) { uris ->
@@ -324,6 +339,98 @@ fun QualityCheckScreen(
                     }
                 }
 
+                // Export Winners CSV Card (bridges Riset Pasar metadata -> QC winners -> Adobe Stock upload)
+                item {
+                    val winnerCount = remember(uiState.reports) {
+                        uiState.reports.count { rep ->
+                            rep.verdict == QcVerdict.READY ||
+                                (rep.verdict == QcVerdict.CHECK && rep.clusterId == null) ||
+                                (rep.clusterId != null && rep.isClusterWinner && rep.verdict != QcVerdict.REJECT_RISK)
+                        }
+                    }
+                    StudioSectionCard(
+                        title = "Ekspor CSV Adobe Stock (Lolos QC)",
+                        icon = Icons.Rounded.Description,
+                        trailing = {
+                            SpecPill(
+                                text = if (winnerCount > 0) "$winnerCount ASET" else "0 ASET",
+                                accent = winnerCount > 0
+                            )
+                        }
+                    ) {
+                        Text(
+                            text = if (appliedMetadataPack != null) {
+                                "Paket SEO aktif: \"${appliedMetadataPack.label}\" (Kategori #${appliedMetadataPack.categoryId}). Hanya aset non-duplikat yang dimasukkan."
+                            } else {
+                                "Otomatis menyaring duplikat Similar Content. Pilih niche atau buat brief di Riset Pasar untuk mengisi judul & keyword SEO otomatis."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenMarketResearch,
+                                border = BorderStroke(1.dp, TallyAmber.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("qc_open_market_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Insights,
+                                    contentDescription = null,
+                                    tint = TallyAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Riset SEO", color = TallyAmber, maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    val maxRows = if (isPro) Int.MAX_VALUE else MarketResearchEngine.FREE_MAX_CSV_ROWS
+                                    if (!isPro && winnerCount > MarketResearchEngine.FREE_MAX_CSV_ROWS) {
+                                        onRequirePro("Ekspor semua $winnerCount pemenang QC ke CSV Adobe Stock tersedia di StockRender Pro (Gratis 1 baris pratinjau).")
+                                    }
+                                    val (csv, exportedCount) = MarketResearchEngine.buildQcWinnersCsv(
+                                        reports = uiState.reports,
+                                        metadataPack = appliedMetadataPack,
+                                        maxRows = maxRows
+                                    )
+                                    if (exportedCount == 0) {
+                                        onShowMessage("Belum ada aset lolos QC untuk diekspor.")
+                                    } else {
+                                        coroutineScope.launch {
+                                            runCatching {
+                                                ShareHelper.shareCsv(context, csv, "stockrender_qc_winners.csv")
+                                            }.onFailure { err ->
+                                                onShowMessage("Gagal ekspor CSV: ${err.localizedMessage ?: "error"}")
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = winnerCount > 0,
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalPass, contentColor = OnTallyAmber),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("qc_export_csv_button")
+                            ) {
+                                Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isPro || winnerCount <= 1) "Ekspor CSV" else "CSV (1 Gratis)",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Sensitivity & Filter controls
                 item {
                     StudioSectionCard(
@@ -395,6 +502,7 @@ fun QualityCheckScreen(
                     QcAssetCard(
                         report = report,
                         onInspect = { viewModel.openZoomInspector(report) },
+                        onSendToUpscale = { onSendToUpscale(report.uri) },
                         onRemove = { viewModel.removeAsset(report.id) }
                     )
                 }
@@ -553,6 +661,7 @@ private fun SimilarClusterCard(
 private fun QcAssetCard(
     report: QcAssetReport,
     onInspect: () -> Unit,
+    onSendToUpscale: () -> Unit,
     onRemove: () -> Unit
 ) {
     val (badgeBg, badgeFg, badgeIcon) = when (report.verdict) {
@@ -693,6 +802,31 @@ private fun QcAssetCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (report.metrics.megapixels < 4.0) {
+                OutlinedButton(
+                    onClick = onSendToUpscale,
+                    border = BorderStroke(1.dp, TallyAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("qc_send_upscale_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        tint = TallyAmber,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Kirim ke Upscale (Lolos 4 MP+)",
+                        color = TallyAmber,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

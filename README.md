@@ -135,3 +135,12 @@ Fitur inti render, template, preset, riwayat, dan ekspor CSV dapat berjalan offl
 ## Dukungan Bahasa
 
 Bahasa Inggris menjadi bahasa default StockRender. Pengguna dapat memilih Bahasa Indonesia melalui menu bahasa pada layar Studio.
+
+## Instalasi di PC Linux
+
+StockRender mendukung pemasangan di PC Linux melalui dua cara:
+1. **Aplikasi Desktop Mandiri (Offline, Tanpa Emulator):** Pasang paket `.deb` (Ubuntu/Debian/Mint/Pop!_OS) atau jalankan `desktop-linux/install.sh` untuk semua distro Linux.
+2. **APK Android Native via Waydroid:** Jalankan `desktop-linux/install.sh --waydroid <StockRender.apk>` untuk fitur penuh Android (Media3 4K MP4, Color Grading, & Lisensi Pro).
+
+Lihat panduan lengkap di [`desktop-linux/README.md`](desktop-linux/README.md).
+

@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StockRender Desktop — Linux</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="icon.svg" alt="StockRender Logo">
+        <div>
+          <div class="brand-title">StockRender</div>
+          <div class="brand-sub">Linux Desktop • v0.2.2</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Menu utama">
+        <button class="nav-btn active" data-tab="market" type="button">
+          <span class="nav-icon">📈</span> Riset Pasar H-60
+        </button>
+        <button class="nav-btn" data-tab="upscale" type="button">
+          <span class="nav-icon">🧩</span> Upscale Ubin 2D
+        </button>
+        <button class="nav-btn" data-tab="qc" type="button">
+          <span class="nav-icon">🛡️</span> QC &amp; Anti-Similar
+        </button>
+        <button class="nav-btn" data-tab="studio" type="button">
+          <span class="nav-icon">🎬</span> Studio HTML
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <strong>100% Offline &amp; Lokal</strong>
+        Semua gambar &amp; kode HTML diproses langsung di PC Linux Anda tanpa diunggah ke server mana pun.
+        <div id="gpu-status-box" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); font-size:11px;">
+          <span class="badge badge-amber" id="gpu-mode-badge">Mode Grafis: Auto</span>
+          <div id="gpu-name-text" class="muted" style="font-size:11px; margin-top:4px;">Mendeteksi GPU lokal...</div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- MARKET & BRIEF -->
+      <section id="tab-market" class="panel active">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Riset Pasar H-60 &amp; Brief Anti-Similar</h1>
+            <p class="page-sub">Cari niche musiman Adobe Stock yang harus di-upload sekarang, lalu rakit judul, keyword &amp; prompt anti-similar.</p>
+          </div>
+          <div class="chip-row" role="tablist">
+            <button class="chip active" data-market-sub="radar" type="button">Radar Pasar H-60</button>
+            <button class="chip" data-market-sub="brief" type="button">Generator Brief &amp; SEO</button>
+          </div>
+        </div>
+
+        <div id="market-radar-view">
+          <div class="banner">
+            <div class="row between">
+              <div>
+                <div class="badge badge-amber" id="h60-badge">Jadwal Upload H-60</div>
+                <div style="font-weight:700; font-size:15px; margin-top:6px;" id="h60-title">Fokus Musim Berikutnya</div>
+                <div class="muted" id="h60-desc">Pembeli Adobe Stock mencari aset 45–60 hari sebelum hari puncak.</div>
+              </div>
+              <span class="badge badge-green" id="h60-count">0 Niche</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row" style="margin-bottom:12px;">
+              <input id="market-search" class="input" type="search" placeholder="Cari niche atau keyword (mis: ramadan, podium, cafe, loop)..." style="flex:1; min-width:220px;">
+            </div>
+            <div class="chip-row" id="market-filters">
+              <button class="chip active" data-filter="ALL" type="button">Semua</button>
+              <button class="chip" data-filter="UPLOAD_NOW" type="button">Upload Sekarang</button>
+              <button class="chip" data-filter="LOW_COMP" type="button">Saingan Rendah</button>
+              <button class="chip" data-filter="EVERGREEN" type="button">Evergreen</button>
+              <button class="chip" data-filter="VIDEO_LOOP" type="button">Video Loop</button>
+            </div>
+          </div>
+
+          <div class="grid-3" id="niche-grid" style="margin-top:16px;"></div>
+        </div>
+
+        <div id="market-brief-view" style="display:none;">
+          <div class="card stack">
+            <div>
+              <label class="field-label" for="brief-topic">Topik / Ide Utama</label>
+              <input id="brief-topic" class="input" type="text" placeholder="Contoh: empty travertine skincare podium with palm shadow">
+            </div>
+            <div class="grid-3">
+              <div>
+                <label class="field-label" for="brief-format">Format Aset</label>
+                <select id="brief-format" class="select"></select>
+              </div>
+              <div>
+                <label class="field-label" for="brief-buyer">Target Pembeli</label>
+                <select id="brief-buyer" class="select"></select>
+              </div>
+              <div>
+                <label class="field-label" for="brief-mood">Mood Visual</label>
+                <select id="brief-mood" class="select"></select>
+              </div>
+            </div>
+            <div class="row between">
+              <div class="muted">Kata merek/spam (mis. 4k, ai generated, nike, free) dibersihkan otomatis.</div>
+              <button id="brief-generate-btn" class="btn btn-primary" type="button">Buat Brief &amp; SEO</button>
+            </div>
+          </div>
+
+          <div id="brief-output" style="margin-top:16px; display:none;"></div>
+        </div>
+      </section>
+
+      <!-- TILED 2D UPSCALE -->
+      <section id="tab-upscale" class="panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Upscale Ubin-Ubin 2D (Anti-Crash RAM)</h1>
+            <p class="page-sub">Perbesar foto AI 2× / 4× secara bertahap per ubin dengan halo tepi agar tajam, bebas sambungan, dan aman untuk RAM PC.</p>
+          </div>
+          <span class="badge badge-amber" id="upscale-meta-badge">Siap</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="card stack">
+            <div class="dropzone" id="upscale-dropzone">
+              <div style="font-size:28px; margin-bottom:6px;">🖼️</div>
+              <div style="font-weight:700;">Klik atau seret gambar ke sini</div>
+              <div class="muted small">PNG, JPEG, atau WebP • Diproses offline di PC Linux Anda</div>
+              <input id="upscale-file" type="file" accept="image/*" hidden>
+            </div>
+
+            <div class="grid-3">
+              <div>
+                <label class="field-label" for="upscale-scale">Skala</label>
+                <select id="upscale-scale" class="select">
+                  <option value="2">2× (Cepat)</option>
+                  <option value="4" selected>4× (Maks 64 MP)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="upscale-tile">Ukuran Ubin</label>
+                <select id="upscale-tile" class="select">
+                  <option value="256">256 px (Paling Hemat)</option>
+                  <option value="384" selected>384 px (Seimbang)</option>
+                  <option value="512">512 px (Cepat PC)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="upscale-mode">Mode Tajam</label>
+                <select id="upscale-mode" class="select">
+                  <option value="photo" selected>Foto (CAS Halus)</option>
+                  <option value="sharp">Detail Tajam</option>
+                  <option value="clean">Grafis Bersih</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row between">
+              <div class="small muted" id="upscale-estimate">Belum ada gambar dipilih.</div>
+              <div class="row">
+                <button id="upscale-run-btn" class="btn btn-primary" type="button" disabled>Proses Ubin 2D</button>
+                <button id="upscale-cancel-btn" class="btn" type="button" style="display:none;">Batal</button>
+              </div>
+            </div>
+
+            <div id="upscale-progress-box" style="display:none;" class="stack">
+              <div class="progress-wrap"><div class="progress-bar" id="upscale-progress-bar"></div></div>
+              <div class="row between small muted">
+                <span id="upscale-progress-text">Menyiapkan ubin...</span>
+                <span id="upscale-progress-pct">0%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="row between">
+              <strong>Pratinjau &amp; Hasil</strong>
+              <div class="row">
+                <button id="upscale-dl-png" class="btn btn-sm btn-success" type="button" disabled>Unduh PNG</button>
+                <button id="upscale-dl-jpg" class="btn btn-sm" type="button" disabled>Unduh JPG (95%)</button>
+              </div>
+            </div>
+            <div class="compare-box">
+              <canvas id="upscale-preview-canvas" width="960" height="600"></canvas>
+            </div>
+            <div class="small muted" id="upscale-result-info">Pilih gambar lalu jalankan upscale untuk melihat grid ubin &amp; resolusi akhir.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- QC & ANTI-SIMILAR -->
+      <section id="tab-qc" class="panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">QC &amp; Detektor Similar Content</h1>
+            <p class="page-sub">Periksa batch gambar sekaligus (resolusi 4 MP+, ketajaman, eksposur, noise &amp; kemiripan dHash), pilih pemenang &amp; ekspor CSV Adobe Stock.</p>
+          </div>
+          <div class="row">
+            <button id="qc-export-csv" class="btn btn-primary" type="button" disabled>Ekspor CSV Pemenang</button>
+            <button id="qc-clear-btn" class="btn" type="button" disabled>Bersihkan</button>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="dropzone" id="qc-dropzone">
+            <div style="font-size:28px; margin-bottom:6px;">🔍</div>
+            <div style="font-weight:700;">Seret hingga 30 gambar batch sekaligus</div>
+            <div class="muted small">Deteksi otomatis foto &lt; 4 MP, blur, clipping cahaya, &amp; kelompok gambar terlalu mirip (dHash 64-bit)</div>
+            <input id="qc-files" type="file" accept="image/*" multiple hidden>
+          </div>
+
+          <div class="row between" id="qc-meta-banner" style="display:none; background:var(--surface-2); padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
+            <div class="small">
+              <strong style="color:var(--amber);">Pack Metadata SEO Aktif:</strong>
+              <span id="qc-meta-label"></span>
+            </div>
+            <button id="qc-meta-clear" class="btn btn-sm" type="button">Hapus Pack</button>
+          </div>
+
+          <div class="metric-grid" id="qc-summary" style="display:none;">
+            <div class="metric-box"><div class="val" id="qc-stat-total">0</div><div class="lbl">Total Gambar</div></div>
+            <div class="metric-box"><div class="val" style="color:var(--green);" id="qc-stat-ready">0</div><div class="lbl">Siap Upload</div></div>
+            <div class="metric-box"><div class="val" style="color:var(--amber);" id="qc-stat-check">0</div><div class="lbl">Perlu Cek</div></div>
+            <div class="metric-box"><div class="val" style="color:var(--red);" id="qc-stat-risk">0</div><div class="lbl">Risiko Ditolak / Mirip</div></div>
+          </div>
+        </div>
+
+        <div id="qc-list" class="stack" style="margin-top:16px;"></div>
+      </section>
+
+      <!-- HTML STUDIO -->
+      <section id="tab-studio" class="panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Studio Animasi HTML (Sandbox Offline)</h1>
+            <p class="page-sub">Tulis atau edit HTML/CSS/Canvas loop, pratinjau langsung di sandbox aman, simpan file HTML, atau rekam pratinjau WebM.</p>
+          </div>
+          <div class="row">
+            <select id="studio-template" class="select" style="width:200px;">
+              <option value="waves">Template: Gelombang Emas</option>
+              <option value="grid">Template: Grid Data AI</option>
+              <option value="liquid">Template: Liquid Gradient</option>
+            </select>
+            <button id="studio-run-btn" class="btn btn-primary" type="button">Jalankan Pratinjau</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card stack">
+            <div class="row between">
+              <strong>Kode HTML / CSS / JS</strong>
+              <div class="row">
+                <button id="studio-dl-html" class="btn btn-sm" type="button">Simpan .html</button>
+                <button id="studio-copy-html" class="btn btn-sm" type="button">Salin Kode</button>
+              </div>
+            </div>
+            <textarea id="studio-code" class="textarea code" spellcheck="false"></textarea>
+          </div>
+
+          <div class="card stack">
+            <div class="row between">
+              <strong>Pratinjau Sandbox Offline</strong>
+              <span class="badge badge-green">sandbox=&quot;allow-scripts&quot;</span>
+            </div>
+            <iframe id="studio-preview" class="preview-frame" title="Pratinjau Animasi HTML" sandbox="allow-scripts"></iframe>
+            <div class="row between small muted">
+              <span>Tip: Untuk render MP4 4K HEVC/H.264 native dengan Media3 &amp; Color Grading Pro, jalankan APK StockRender di Linux lewat <strong>Waydroid</strong>.</span>
+              <button id="studio-export-frame" class="btn btn-sm" type="button">Buka Layar Penuh</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- NICHE DETAIL MODAL -->
+  <div class="modal-backdrop" id="niche-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal stack">
+      <div class="row between">
+        <div>
+          <span class="badge badge-amber" id="modal-window"></span>
+          <h2 id="modal-title" style="margin:6px 0 0; font-size:20px;"></h2>
+        </div>
+        <button id="modal-close" class="btn btn-sm" type="button">Tutup</button>
+      </div>
+      <p id="modal-sub" class="muted" style="margin:0;"></p>
+      <div class="row" id="modal-badges"></div>
+      <div>
+        <strong>Kegunaan Pembeli</strong>
+        <p id="modal-usecase" class="muted" style="margin:4px 0 0;"></p>
+      </div>
+      <div>
+        <strong>3 Sudut Kamera Anti-Similar</strong>
+        <ul id="modal-angles" class="small" style="margin:6px 0 0; padding-left:18px; color:var(--text);"></ul>
+      </div>
+      <div>
+        <strong>Risiko Penolakan yang Harus Dihindari</strong>
+        <ul id="modal-risks" class="small" style="margin:6px 0 0; padding-left:18px; color:#fca5a5;"></ul>
+      </div>
+      <div>
+        <strong>Keyword Dasar</strong>
+        <div id="modal-keywords" class="kw-cloud" style="margin-top:6px;"></div>
+      </div>
+      <div class="row between" style="margin-top:6px;">
+        <button id="modal-copy-kw" class="btn" type="button">Salin Keyword</button>
+        <button id="modal-to-brief" class="btn btn-primary" type="button">Jadikan Brief &amp; Prompt</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="market-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

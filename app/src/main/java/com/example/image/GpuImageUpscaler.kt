@@ -139,7 +139,8 @@ data class GpuCapabilityInfo(
     val supportsAgslGpuShader: Boolean,
     val totalRamGb: Double = 6.0,
     val cpuCores: Int = 8,
-    val isLowEndDevice: Boolean = false
+    val isLowEndDevice: Boolean = false,
+    val isIncompleteVulkanDriver: Boolean = false
 ) {
     val recommendedMaxInputSide: Int
         get() = when {
@@ -171,6 +172,8 @@ data class GpuCapabilityInfo(
             "CPU Universal (OS < Android 13)"
         }
         UpscaleEngineMode.AUTO -> when {
+            isIncompleteVulkanDriver ->
+                "CPU Ubin Aman (Vulkan Parsial)"
             supportsAgslGpuShader && supportsVulkan && (vulkanMajor > 1 || vulkanMinor >= 3) ->
                 "Vulkan $vulkanVersionLabel • AGSL GPU"
             supportsAgslGpuShader && supportsVulkan ->
@@ -354,7 +357,17 @@ object GpuImageUpscaler {
         }
         val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val supportsAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val isLowEnd = totalRamGb <= 4.5 || cpuCores <= 4 || !hasVulkan || !supportsAgsl
+        val incompleteVulkan = isIncompleteVulkanHardware(
+            hasVulkan = hasVulkan,
+            vulkanMajor = vulkanMajor,
+            vulkanMinor = vulkanMinor,
+            vulkanLevel = vulkanLevel,
+            hardware = Build.HARDWARE.orEmpty(),
+            board = Build.BOARD.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            product = Build.PRODUCT.orEmpty()
+        )
+        val isLowEnd = totalRamGb <= 4.5 || cpuCores <= 4 || !hasVulkan || !supportsAgsl || incompleteVulkan
 
         return GpuCapabilityInfo(
             supportsVulkan = hasVulkan,
@@ -366,8 +379,30 @@ object GpuImageUpscaler {
             supportsAgslGpuShader = supportsAgsl,
             totalRamGb = totalRamGb,
             cpuCores = cpuCores,
-            isLowEndDevice = isLowEnd
+            isLowEndDevice = isLowEnd,
+            isIncompleteVulkanDriver = incompleteVulkan
         )
+    }
+
+    internal fun isIncompleteVulkanHardware(
+        hasVulkan: Boolean,
+        vulkanMajor: Int,
+        vulkanMinor: Int,
+        vulkanLevel: Int,
+        hardware: String,
+        board: String,
+        model: String,
+        product: String
+    ): Boolean {
+        val fingerprint = "$hardware $board $model $product".lowercase()
+        val isIvyBridgeOrWaydroid = listOf(
+            "ivy", "ivybridge", "hd graphics 2500", "hd graphics 4000",
+            "waydroid", "crocus", "llvmpipe", "swiftshader", "goldfish", "ranchu"
+        ).any { fingerprint.contains(it) }
+        if (isIvyBridgeOrWaydroid && (!hasVulkan || vulkanLevel <= 0 || (vulkanMajor == 1 && vulkanMinor <= 2))) {
+            return true
+        }
+        return hasVulkan && (vulkanMajor < 1 || (vulkanMajor == 1 && vulkanMinor < 2) || (vulkanLevel <= 0 && vulkanMajor == 1 && vulkanMinor <= 2))
     }
 
     fun decodeBoundedBitmap(context: Context, uri: Uri, maxSide: Int = 2560): Result<Bitmap> =
@@ -623,8 +658,10 @@ object GpuImageUpscaler {
             }
             outputBitmap = allocated
 
+            val autoBlocksFragileVulkan = engineMode == UpscaleEngineMode.AUTO && caps.isIncompleteVulkanDriver
             val wantsGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                engineMode != UpscaleEngineMode.CPU_UNIVERSAL
+                engineMode != UpscaleEngineMode.CPU_UNIVERSAL &&
+                !autoBlocksFragileVulkan
             val useCompatVk12 = when (engineMode) {
                 UpscaleEngineMode.VULKAN_1_2 -> true
                 UpscaleEngineMode.VULKAN_1_3 -> false
@@ -675,6 +712,8 @@ object GpuImageUpscaler {
                     onProgress = onProgress
                 )
                 engineLabel = when {
+                    autoBlocksFragileVulkan ->
+                        "CPU Ubin Aman (Vulkan Parsial)"
                     engineMode == UpscaleEngineMode.CPU_UNIVERSAL ->
                         if (lowCpuMode) "CPU Ubin (Hemat Daya)" else "CPU Ubin (Bicubic+CAS)"
                     wantsGpu ->

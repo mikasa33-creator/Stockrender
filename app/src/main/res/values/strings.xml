@@ -7,6 +7,9 @@
     <string name="nav_history">History</string>
     <string name="qc_title">QC &amp; Anti-Similar</string>
     <string name="qc_tagline">Saring Similar Content &amp; cek kualitas gambar AI sebelum upload</string>
+    <string name="market_title">Riset Pasar &amp; Brief SEO</string>
+    <string name="market_tagline">Kalender H-60, niche minim saingan &amp; generator prompt anti-similar</string>
+    <string name="market_studio_entry">Cek niche laris bulan ini, buat 3 konsep prompt &amp; 40 keyword SEO</string>
     <string name="language">Language</string>
     <string name="language_indonesian">Bahasa Indonesia</string>
     <string name="language_english">English</string>

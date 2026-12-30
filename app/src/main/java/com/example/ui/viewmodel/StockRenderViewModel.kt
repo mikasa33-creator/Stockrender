@@ -107,6 +107,8 @@ data class StudioUiState(
     val aiKeyMessage: String? = null,
     val aiKeyMessageIsError: Boolean = false,
     val showAiSheet: Boolean = false,
+    val aiInitialPrompt: String = "",
+    val showMarketSheet: Boolean = false,
     val showProSheet: Boolean = false,
     val statusMessage: String? = null
 )
@@ -243,10 +245,21 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(renderStatus = RenderStatus.Idle) }
     }
 
-    fun openAiSheet() {
+    fun openMarketSheet() {
+        _uiState.update { it.copy(showMarketSheet = true) }
+    }
+
+    fun closeMarketSheet() {
+        _uiState.update { it.copy(showMarketSheet = false) }
+    }
+
+    fun openAiSheet(initialPrompt: String = "") {
         _uiState.update {
             it.copy(
                 showAiSheet = true,
+                showMarketSheet = false,
+                aiInitialPrompt = initialPrompt,
+                activeTab = if (initialPrompt.isNotBlank()) AppTab.STUDIO else it.activeTab,
                 aiProvider = aiApiKeyStore.getSelectedProvider(),
                 hasGeminiKey = aiApiKeyStore.hasApiKey(AiProvider.GEMINI_API),
                 hasOpenAiKey = aiApiKeyStore.hasApiKey(AiProvider.OPENAI_CHATGPT),
@@ -257,7 +270,14 @@ class StockRenderViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun closeAiSheet() {
-        _uiState.update { it.copy(showAiSheet = false, aiKeyMessage = null, aiKeyMessageIsError = false) }
+        _uiState.update {
+            it.copy(
+                showAiSheet = false,
+                aiInitialPrompt = "",
+                aiKeyMessage = null,
+                aiKeyMessageIsError = false
+            )
+        }
     }
 
     fun selectAiProvider(provider: AiProvider) {

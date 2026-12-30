@@ -339,4 +339,125 @@ class ExampleRobolectricTest {
     out.recycle()
     src.recycle()
   }
+
+  @Test
+  fun `market research evaluates H-60 seasonal window accurately`() {
+    val ramadan = com.example.market.MarketResearchEngine.CURATED_NICHES.first { it.id == "ramadan_eid_luxury" }
+    val decState = com.example.market.MarketResearchEngine.evaluateWindow(ramadan, currentMonth1To12 = 12)
+    assertEquals(com.example.market.MarketWindowStatus.UPLOAD_NOW, decState.windowStatus)
+    assertEquals("Jan–Feb", com.example.market.MarketResearchEngine.targetUploadWindowLabel(12))
+
+    val evergreen = com.example.market.MarketResearchEngine.CURATED_NICHES.first { it.id == "product_podium_empty" }
+    val evState = com.example.market.MarketResearchEngine.evaluateWindow(evergreen, currentMonth1To12 = 6)
+    assertEquals(com.example.market.MarketWindowStatus.EVERGREEN, evState.windowStatus)
+
+    val filteredLow = com.example.market.MarketResearchEngine.filterNiches(
+      com.example.market.MarketResearchEngine.evaluateAndSortNiches(12),
+      com.example.market.MarketFilter.LOW_COMP,
+      ""
+    )
+    assertTrue(filteredLow.isNotEmpty())
+    assertTrue(filteredLow.all { it.niche.competition == com.example.market.MarketCompetitionLevel.LOW })
+  }
+
+  @Test
+  fun `market brief generator strips banned words and produces 3 anti-similar prompts`() {
+    val brief = com.example.market.MarketResearchEngine.generateBrief(
+      rawTopic = "best 4k ramadan lantern midjourney free",
+      format = com.example.market.MarketFormat.PHOTO,
+      buyer = com.example.market.MarketBuyerPersona.DESIGNER,
+      mood = com.example.market.MarketMoodStyle.LUXURY_DARK
+    )
+    assertTrue("Expected banned words removed", brief.bannedWordsRemoved.contains("midjourney"))
+    assertTrue("Expected 4k removed", brief.bannedWordsRemoved.contains("4k"))
+    assertTrue(!brief.topic.contains("midjourney", ignoreCase = true))
+    assertEquals(3, brief.titles.size)
+    assertEquals(3, brief.promptVariants.size)
+    assertTrue("Expected rich keyword pack", brief.keywords.size >= 20)
+    assertTrue(brief.keywords.none { it.equals("free", ignoreCase = true) || it.equals("4k", ignoreCase = true) })
+  }
+
+  @Test
+  fun `buildQcWinnersCsv exports only non-duplicate winners and obeys row cap`() {
+    val dummyMetrics = com.example.quality.QcRawMetrics(
+      width = 4000, height = 3000, megapixels = 12.0, sharpnessScore = 80,
+      noiseCleanScore = 92, meanLuma = 130, shadowClipPercent = 0.2,
+      highlightClipPercent = 0.2, bandingRiskScore = 10, dHash = 0L,
+      colorHistogram = FloatArray(12)
+    )
+    val winner = com.example.quality.QcAssetReport(
+      id = "w1", uri = Uri.EMPTY, displayName = "lantern hero.jpg", thumbnail = null,
+      metrics = dummyMetrics, qualityScore = 92, issues = emptyList(),
+      verdict = com.example.quality.QcVerdict.READY, clusterId = 1, isClusterWinner = true
+    )
+    val dup = winner.copy(id = "d1", displayName = "lantern copy.jpg", qualityScore = 70, verdict = com.example.quality.QcVerdict.DUPLICATE, isClusterWinner = false)
+    val reject = winner.copy(id = "r1", displayName = "blurry.jpg", qualityScore = 30, verdict = com.example.quality.QcVerdict.REJECT_RISK, clusterId = null, isClusterWinner = false)
+    val solo = winner.copy(id = "s1", displayName = "podium.jpg", qualityScore = 88, clusterId = null, isClusterWinner = false)
+
+    val pack = com.example.market.AppliedMetadataPack(
+      label = "Ramadan",
+      title = "Ramadan Lantern Copy Space",
+      keywords = "ramadan, lantern, gold",
+      categoryId = 8
+    )
+
+    val (csvAll, countAll) = com.example.market.MarketResearchEngine.buildQcWinnersCsv(
+      reports = listOf(winner, dup, reject, solo),
+      metadataPack = pack,
+      maxRows = 30
+    )
+    assertEquals(2, countAll)
+    assertTrue(csvAll.contains("lantern_hero.jpg"))
+    assertTrue(csvAll.contains("podium.jpg"))
+    assertTrue(!csvAll.contains("lantern_copy.jpg"))
+    assertTrue(!csvAll.contains("blurry.jpg"))
+    assertTrue(csvAll.contains("\"ramadan, lantern, gold\""))
+
+    val (_, countFree) = com.example.market.MarketResearchEngine.buildQcWinnersCsv(
+      reports = listOf(winner, dup, reject, solo),
+      metadataPack = pack,
+      maxRows = 1
+    )
+    assertEquals(1, countFree)
+  }
+
+  @Test
+  fun `isIncompleteVulkanHardware flags ivy bridge waydroid and partial vulkan drivers`() {
+    assertTrue(
+      GpuImageUpscaler.isIncompleteVulkanHardware(
+        hasVulkan = true,
+        vulkanMajor = 1,
+        vulkanMinor = 2,
+        vulkanLevel = 0,
+        hardware = "waydroid_x86_64",
+        board = "intel",
+        model = "Intel HD Graphics 4000 Ivy Bridge",
+        product = "lineage_waydroid_x86_64"
+      )
+    )
+    assertTrue(
+      GpuImageUpscaler.isIncompleteVulkanHardware(
+        hasVulkan = true,
+        vulkanMajor = 1,
+        vulkanMinor = 1,
+        vulkanLevel = 1,
+        hardware = "mt6789",
+        board = "mt6789",
+        model = "Generic",
+        product = "phone"
+      )
+    )
+    assertTrue(
+      !GpuImageUpscaler.isIncompleteVulkanHardware(
+        hasVulkan = true,
+        vulkanMajor = 1,
+        vulkanMinor = 3,
+        vulkanLevel = 1,
+        hardware = "mt6789",
+        board = "mt6789",
+        model = "Helio G99 Phone",
+        product = "phone"
+      )
+    )
+  }
 }

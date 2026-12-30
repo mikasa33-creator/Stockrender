@@ -120,6 +120,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Package Linux Desktop Bundle (.deb & .tar.gz)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          mkdir -p dist-linux
+          chmod +x desktop-linux/install.sh desktop-linux/uninstall.sh desktop-linux/launch.sh desktop-linux/build-deb.sh desktop-linux/app/server.py
+          bash desktop-linux/build-deb.sh "$VERSION_NAME" dist-linux
+          tar --exclude='__pycache__' --exclude='*.pyc' -czf "dist-linux/StockRender-v${VERSION_NAME}-linux.tar.gz" desktop-linux
+          ls -lh dist-linux
+
+      - name: Upload Linux Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stockrender-linux-desktop
+          path: dist-linux/*
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Run Android Lint
         continue-on-error: true
         run: |
@@ -246,11 +265,17 @@ jobs:
           name: stockrender-debug-apk
           path: dist
 
+      - name: Download Linux Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: stockrender-linux-desktop
+          path: dist-linux
+
       - name: Rename APK for Release
         env:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          ls -la dist
+          ls -la dist dist-linux
           APK="$(find dist -maxdepth 1 -name '*.apk' | head -n 1)"
           test -n "$APK"
           cp "$APK" "dist/StockRender-${TAG}-debug.apk"
@@ -266,6 +291,9 @@ jobs:
             ## StockRender ${{ steps.meta.outputs.tag }}
 
             ### Perubahan Utama
+            - **Solusi Intel Ivy Bridge & Vulkan Tidak Lengkap (`v0.2.2`)**: Desktop Linux kini otomatis mendeteksi GPU **Intel Ivy Bridge (HD 2500/4000)** dan beralih ke **OpenGL aman (Vulkan/ANGLE Vulkan/Skia Graphite nonaktif)** serta menyediakan opsi **Mode Software CPU** lewat klik kanan ikon menu atau flag `--compat` / `--software`. APK Android di **Waydroid** juga otomatis mendeteksi Vulkan parsial dan memakai **CPU Ubin Aman** agar tidak crash atau glitch.
+            - **Dukungan PC Linux (`v0.2.1`)**: Tambah paket aplikasi desktop Linux offline mandiri (**`.deb`** untuk Ubuntu/Debian/Mint/Pop!_OS & **`.tar.gz` + `install.sh`** untuk semua distro Linux) berisi **Riset Pasar H-60 & Generator Brief Anti-Similar**, **Upscale Ubin-Ubin 2D**, **QC & Detektor Similar Content + Ekspor CSV**, dan **Studio HTML Sandbox**. APK Android juga kini siap-desktop (tanpa syarat layar sentuh & jendela *resizable* untuk **Waydroid** di Linux lewat `./install.sh --waydroid`).
+            - **Riset Pasar H-60, Brief Anti-Similar & Pipeline QC (`v0.2.0`)**: Tambah **Radar Riset Pasar** 18 niche musiman & evergreen dengan jadwal upload **H-60** otomatis, **Generator Brief & SEO** (bersihkan kata terlarang/merek, 3 judul SEO, hingga 40 keyword unik, & 3 konsep prompt beda sudut kamera agar bebas *Similar Content*), tombol **Kirim ke Studio AI**, tombol **Kirim ke Upscale** untuk foto `< 4 MP` di QC, serta **Ekspor CSV Adobe Stock** otomatis khusus pemenang lolos QC.
             - **Fix Force Close Upscale 4× & Render Ubin 2D (`v0.1.10`)**: Mesin upscale kini merender secara **ubin-ubin 2D** sejati (CPU & GPU dengan *halo* anti-sambungan), memakai ulang pool `ImageReader` agar driver GPU tidak crash, membatasi piksel otomatis sesuai RAM tersedia, membersihkan bitmap hasil lama dengan aman, serta memakai *preview* ringan (maks `1600px`) agar tampilan 4× tidak pernah memicu crash Canvas/tekstur.
             - **Perbaikan Diagnostik Firebase AI (`v0.1.9`)**: Penanganan error yang jelas untuk batas output panjang, kuota/HTTP 429, server sibuk, serta HTTP 403 App Check pada APK debug (mengarahkan ke tab Gemini API / ChatGPT dengan API key sendiri bila dijalankan di luar AI Studio).
             - **QC & Detektor Similar Content (`v0.1.8`)**: Tab **QC** baru untuk memeriksa batch gambar AI secara offline — mendeteksi **Similar Content** antar-batch (otomatis rekomendasikan 1 file **TERBAIK** per kelompok), mengecek resolusi 4 MP+, blur/ketajaman, noise, eksposur, & banding, lengkap dengan **inspeksi zoom 1×–5×** (Gratis maks 3 gambar, **Pro** hingga **30 gambar sekaligus**).
@@ -275,6 +303,8 @@ jobs:
             - **StockRender Pro & Fitur Eksklusif**: **Color Grading & Vignette Studio** (4 filter sinematik live di preview & MP4), **4K UHD**, **60 fps**, bitrate hingga **100 Mbps**, **Upscale 4×** & shader **Detail Tajam / Grafis**, serta **Export CSV Batch**.
             - **Termasuk Perbaikan Sebelumnya**: Kolom API Key AI (Gemini & ChatGPT), Upscale Universal (Vulkan 1.2/1.3 & CPU), fix garis hitam Mali AFBC, dan fix blackscreen render MP4.
 
-            > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android.
+            > Catatan: APK yang dilampirkan adalah build `debug` bertanda tangan kunci debug untuk instalasi & pengujian langsung di perangkat Android atau Waydroid di Linux. Untuk Linux tanpa emulator, pasang paket `.deb` atau arsip `.tar.gz`.
           files: |
             dist/StockRender-${{ steps.meta.outputs.tag }}-debug.apk
+            dist-linux/stockrender_${{ steps.meta.outputs.version_name }}_all.deb
+            dist-linux/StockRender-${{ steps.meta.outputs.tag }}-linux.tar.gz

@@ -60,7 +60,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.SavedHtmlTemplateEntity
 import com.example.domain.AdobeStockCompliance
+import com.example.market.AppliedMetadataPack
 import com.example.ui.components.AiGeneratorSheet
+import com.example.ui.components.MarketResearchSheet
 import com.example.ui.components.ProLicenseSheet
 import com.example.ui.components.RenderStatusDialog
 import com.example.ui.screens.HistoryScreen
@@ -74,6 +76,7 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.TallyAmber
 import com.example.ui.theme.TallyAmberContainer
 import com.example.ui.viewmodel.AppTab
+import com.example.ui.viewmodel.MarketResearchViewModel
 import com.example.ui.viewmodel.QualityCheckUiState
 import com.example.ui.viewmodel.QualityCheckViewModel
 import com.example.ui.viewmodel.StockRenderViewModel
@@ -148,12 +151,14 @@ class MainActivity : AppCompatActivity() {
 private fun StockRenderApp(
     viewModel: StockRenderViewModel = viewModel(),
     upscaleViewModel: UpscaleViewModel = viewModel(),
-    qualityCheckViewModel: QualityCheckViewModel = viewModel()
+    qualityCheckViewModel: QualityCheckViewModel = viewModel(),
+    marketViewModel: MarketResearchViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val proState by viewModel.proLicenseState.collectAsStateWithLifecycle()
     val upscaleUiState by upscaleViewModel.uiState.collectAsStateWithLifecycle()
     val qcUiState by qualityCheckViewModel.uiState.collectAsStateWithLifecycle()
+    val marketUiState by marketViewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val savedTemplates by viewModel.savedTemplates.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
@@ -230,6 +235,7 @@ private fun StockRenderApp(
                         isPro = proState.isPro,
                         upscaleUiState = upscaleUiState,
                         qcUiState = qcUiState,
+                        appliedMetadataPack = marketUiState.appliedMetadataForQc,
                         presets = presets,
                         savedTemplates = savedTemplates,
                         jobs = jobs,
@@ -284,6 +290,7 @@ private fun StockRenderApp(
                     isPro = proState.isPro,
                     upscaleUiState = upscaleUiState,
                     qcUiState = qcUiState,
+                    appliedMetadataPack = marketUiState.appliedMetadataForQc,
                     presets = presets,
                     savedTemplates = savedTemplates,
                     jobs = jobs,
@@ -330,7 +337,26 @@ private fun StockRenderApp(
             onGenerate = { prompt, style -> viewModel.generateAiAnimation(prompt, style) },
             onApplyToStudio = { preset -> viewModel.applyAiPresetToStudio(preset) },
             onSaveAsTemplate = { preset -> viewModel.saveAiPresetAsTemplate(preset) },
-            onDismiss = { viewModel.closeAiSheet() }
+            onDismiss = { viewModel.closeAiSheet() },
+            initialPrompt = uiState.aiInitialPrompt
+        )
+    }
+
+    if (uiState.showMarketSheet) {
+        MarketResearchSheet(
+            uiState = marketUiState,
+            isPro = proState.isPro,
+            viewModel = marketViewModel,
+            onRequirePro = { reason -> viewModel.openProSheet(reason) },
+            onSendPromptToStudioAi = { prompt -> viewModel.openAiSheet(initialPrompt = prompt) },
+            onApplyMetadataForQc = { _ ->
+                viewModel.closeMarketSheet()
+                viewModel.selectTab(AppTab.QUALITY)
+            },
+            onShowMessage = { msg ->
+                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+            onDismiss = { viewModel.closeMarketSheet() }
         )
     }
 
@@ -385,6 +411,7 @@ private fun AppTabContent(
     isPro: Boolean,
     upscaleUiState: UpscaleUiState,
     qcUiState: QualityCheckUiState,
+    appliedMetadataPack: AppliedMetadataPack?,
     presets: List<com.example.data.local.RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
     jobs: List<com.example.data.local.RenderJobEntity>,
@@ -415,6 +442,13 @@ private fun AppTabContent(
                     uiState = qcUiState,
                     isPro = isPro,
                     viewModel = qualityCheckViewModel,
+                    appliedMetadataPack = appliedMetadataPack,
+                    onOpenMarketResearch = { viewModel.openMarketSheet() },
+                    onSendToUpscale = { uri ->
+                        upscaleViewModel.pickImage(uri)
+                        viewModel.selectTab(AppTab.UPSCALE)
+                        onShowMessage("Gambar dikirim ke Upscale — pilih 2×/4× lalu mulai.")
+                    },
                     onRequirePro = { reason -> viewModel.openProSheet(reason) },
                     onShowMessage = onShowMessage
                 )

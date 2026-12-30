@@ -85,10 +85,11 @@ fun AiGeneratorSheet(
     onGenerate: (prompt: String, style: AiAnimationStyle) -> Unit,
     onApplyToStudio: (AiGeneratedPreset) -> Unit,
     onSaveAsTemplate: (AiGeneratedPreset) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialPrompt: String = ""
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var prompt by remember { mutableStateOf("") }
+    var prompt by remember(initialPrompt) { mutableStateOf(initialPrompt) }
     var selectedStyle by remember { mutableStateOf(AiAnimationStyle.CANVAS_PARTICLES) }
     var apiKeyDraft by remember(selectedProvider) { mutableStateOf("") }
     var showApiKey by remember(selectedProvider) { mutableStateOf(false) }

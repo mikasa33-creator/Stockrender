@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
@@ -198,6 +199,11 @@ fun ProLicenseSheet(
                         icon = Icons.Rounded.VerifiedUser,
                         title = "QC & Detektor Similar Content (30 Gambar)",
                         detail = "Saring kemiripan visual antar-batch, pilih 1 terbaik otomatis, plus cek blur, noise, eksposur & banding (Gratis maks 3 gambar)."
+                    )
+                    ProFeatureRow(
+                        icon = Icons.Rounded.Insights,
+                        title = "Riset Pasar H-60 & Brief Anti-Similar",
+                        detail = "Buka semua 18 niche musiman & evergreen, generator judul/40 keyword SEO tanpa batas, & ekspor CSV Adobe Stock langsung dari pemenang QC."
                     )
                     ProFeatureRow(
                         icon = Icons.Rounded.Description,
