@@ -21,11 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MovieCreation
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
@@ -55,10 +57,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.SavedHtmlTemplateEntity
+import com.example.diagnostics.AppLogStore
 import com.example.domain.AdobeStockCompliance
 import com.example.market.AppliedMetadataPack
 import com.example.ui.components.AiGeneratorSheet
@@ -66,16 +71,20 @@ import com.example.ui.components.MarketResearchSheet
 import com.example.ui.components.ProLicenseSheet
 import com.example.ui.components.RenderStatusDialog
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.LogcatScreen
 import com.example.ui.screens.PresetsScreen
 import com.example.ui.screens.QualityCheckScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.UpscaleScreen
+import com.example.ui.theme.SignalFail
 import com.example.ui.theme.StockRenderTheme
 import com.example.ui.theme.StudioBackground
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.TallyAmber
 import com.example.ui.theme.TallyAmberContainer
 import com.example.ui.viewmodel.AppTab
+import com.example.ui.viewmodel.LogcatUiState
+import com.example.ui.viewmodel.LogcatViewModel
 import com.example.ui.viewmodel.MarketResearchViewModel
 import com.example.ui.viewmodel.QualityCheckUiState
 import com.example.ui.viewmodel.QualityCheckViewModel
@@ -128,12 +137,20 @@ private val NAV_DESTINATIONS = listOf(
         selectedIcon = Icons.Rounded.History,
         unselectedIcon = Icons.Outlined.History,
         testTag = "nav_history"
+    ),
+    NavDestination(
+        tab = AppTab.LOGCAT,
+        label = "Logcat",
+        selectedIcon = Icons.Rounded.Terminal,
+        unselectedIcon = Icons.Outlined.Terminal,
+        testTag = "nav_logcat"
     )
 )
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLogStore.init(this)
         configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
@@ -152,13 +169,16 @@ private fun StockRenderApp(
     viewModel: StockRenderViewModel = viewModel(),
     upscaleViewModel: UpscaleViewModel = viewModel(),
     qualityCheckViewModel: QualityCheckViewModel = viewModel(),
-    marketViewModel: MarketResearchViewModel = viewModel()
+    marketViewModel: MarketResearchViewModel = viewModel(),
+    logcatViewModel: LogcatViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val proState by viewModel.proLicenseState.collectAsStateWithLifecycle()
     val upscaleUiState by upscaleViewModel.uiState.collectAsStateWithLifecycle()
     val qcUiState by qualityCheckViewModel.uiState.collectAsStateWithLifecycle()
     val marketUiState by marketViewModel.uiState.collectAsStateWithLifecycle()
+    val logcatUiState by logcatViewModel.uiState.collectAsStateWithLifecycle()
+    val hasUnreadCrash by AppLogStore.hasUnreadCrash.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val savedTemplates by viewModel.savedTemplates.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
@@ -210,10 +230,19 @@ private fun StockRenderApp(
                                 NavIconWithBadge(
                                     dest = dest,
                                     selected = selected,
-                                    historyCount = jobs.size
+                                    historyCount = jobs.size,
+                                    hasUnreadCrash = hasUnreadCrash
                                 )
                             },
-                            label = { Text(navLabel(dest.tab)) },
+                            label = {
+                                Text(
+                                    text = navLabel(dest.tab),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp
+                                )
+                            },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = TallyAmber,
                                 selectedTextColor = TallyAmber,
@@ -235,6 +264,7 @@ private fun StockRenderApp(
                         isPro = proState.isPro,
                         upscaleUiState = upscaleUiState,
                         qcUiState = qcUiState,
+                        logcatUiState = logcatUiState,
                         appliedMetadataPack = marketUiState.appliedMetadataForQc,
                         presets = presets,
                         savedTemplates = savedTemplates,
@@ -242,6 +272,7 @@ private fun StockRenderApp(
                         viewModel = viewModel,
                         upscaleViewModel = upscaleViewModel,
                         qualityCheckViewModel = qualityCheckViewModel,
+                        logcatViewModel = logcatViewModel,
                         onShowMessage = { msg ->
                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -268,10 +299,19 @@ private fun StockRenderApp(
                                     NavIconWithBadge(
                                         dest = dest,
                                         selected = selected,
-                                        historyCount = jobs.size
+                                        historyCount = jobs.size,
+                                        hasUnreadCrash = hasUnreadCrash
                                     )
                                 },
-                                label = { Text(navLabel(dest.tab)) },
+                                label = {
+                                    Text(
+                                        text = navLabel(dest.tab),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 10.sp
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = TallyAmber,
                                     selectedTextColor = TallyAmber,
@@ -290,6 +330,7 @@ private fun StockRenderApp(
                     isPro = proState.isPro,
                     upscaleUiState = upscaleUiState,
                     qcUiState = qcUiState,
+                    logcatUiState = logcatUiState,
                     appliedMetadataPack = marketUiState.appliedMetadataForQc,
                     presets = presets,
                     savedTemplates = savedTemplates,
@@ -297,6 +338,7 @@ private fun StockRenderApp(
                     viewModel = viewModel,
                     upscaleViewModel = upscaleViewModel,
                     qualityCheckViewModel = qualityCheckViewModel,
+                    logcatViewModel = logcatViewModel,
                     onShowMessage = { msg ->
                         coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                     },
@@ -378,30 +420,44 @@ private fun navLabel(tab: AppTab): String = when (tab) {
     AppTab.QUALITY -> stringResource(R.string.nav_qc)
     AppTab.PRESETS -> stringResource(R.string.nav_presets)
     AppTab.HISTORY -> stringResource(R.string.nav_history)
+    AppTab.LOGCAT -> stringResource(R.string.nav_logcat)
 }
 
 @Composable
 private fun NavIconWithBadge(
     dest: NavDestination,
     selected: Boolean,
-    historyCount: Int
+    historyCount: Int,
+    hasUnreadCrash: Boolean = false
 ) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
-    if (dest.tab == AppTab.HISTORY && historyCount > 0) {
-        BadgedBox(
-            badge = {
-                Badge(
-                    containerColor = TallyAmber,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Text(historyCount.coerceAtMost(99).toString())
+    when {
+        dest.tab == AppTab.HISTORY && historyCount > 0 -> {
+            BadgedBox(
+                badge = {
+                    Badge(
+                        containerColor = TallyAmber,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Text(historyCount.coerceAtMost(99).toString())
+                    }
                 }
+            ) {
+                Icon(imageVector = icon, contentDescription = navLabel(dest.tab))
             }
-        ) {
-            Icon(imageVector = icon, contentDescription = navLabel(dest.tab))
         }
-    } else {
-        Icon(imageVector = icon, contentDescription = dest.label)
+        dest.tab == AppTab.LOGCAT && hasUnreadCrash -> {
+            BadgedBox(
+                badge = {
+                    Badge(containerColor = SignalFail)
+                }
+            ) {
+                Icon(imageVector = icon, contentDescription = navLabel(dest.tab))
+            }
+        }
+        else -> {
+            Icon(imageVector = icon, contentDescription = dest.label)
+        }
     }
 }
 
@@ -411,6 +467,7 @@ private fun AppTabContent(
     isPro: Boolean,
     upscaleUiState: UpscaleUiState,
     qcUiState: QualityCheckUiState,
+    logcatUiState: LogcatUiState,
     appliedMetadataPack: AppliedMetadataPack?,
     presets: List<com.example.data.local.RenderPresetEntity>,
     savedTemplates: List<SavedHtmlTemplateEntity>,
@@ -418,6 +475,7 @@ private fun AppTabContent(
     viewModel: StockRenderViewModel,
     upscaleViewModel: UpscaleViewModel,
     qualityCheckViewModel: QualityCheckViewModel,
+    logcatViewModel: LogcatViewModel,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -436,7 +494,8 @@ private fun AppTabContent(
                     isPro = isPro,
                     viewModel = upscaleViewModel,
                     onRequirePro = { reason -> viewModel.openProSheet(reason) },
-                    onShowMessage = onShowMessage
+                    onShowMessage = onShowMessage,
+                    onOpenLogcat = { viewModel.selectTab(AppTab.LOGCAT) }
                 )
                 AppTab.QUALITY -> QualityCheckScreen(
                     uiState = qcUiState,
@@ -463,6 +522,11 @@ private fun AppTabContent(
                     isPro = isPro,
                     viewModel = viewModel,
                     onRequirePro = { reason -> viewModel.openProSheet(reason) }
+                )
+                AppTab.LOGCAT -> LogcatScreen(
+                    uiState = logcatUiState,
+                    viewModel = logcatViewModel,
+                    onShowMessage = onShowMessage
                 )
             }
         }

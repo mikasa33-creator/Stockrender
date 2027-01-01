@@ -26,6 +26,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
+import com.example.diagnostics.AppLogStore
+import com.example.diagnostics.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -209,12 +211,13 @@ data class SavedUpscaleFile(
 object GpuImageUpscaler {
     const val MAX_OUTPUT_DIMENSION = 8192
     const val MAX_PREVIEW_SIDE = 1600
-    private const val MAX_OUTPUT_BITMAP_BYTES_STANDARD = 160L * 1024L * 1024L // ~40 MP ARGB_8888
-    private const val MAX_OUTPUT_BITMAP_BYTES_LOW_CPU = 96L * 1024L * 1024L   // ~24 MP ARGB_8888
+    private const val MAX_OUTPUT_BITMAP_BYTES_STANDARD = 100L * 1024L * 1024L // ~25 MP ARGB_8888 (safe on phones)
+    private const val MAX_OUTPUT_BITMAP_BYTES_LOW_CPU = 64L * 1024L * 1024L   // ~16 MP ARGB_8888 (low-RAM / 4x safe)
     private const val MIN_OUTPUT_BITMAP_BYTES = 16L * 1024L * 1024L           // ~4 MP minimum safety floor
-    private const val TILE_OUT_GPU_STANDARD = 640
-    private const val TILE_OUT_GPU_SAFE = 512
-    private const val TILE_OUT_GPU_LOW = 384
+    private const val MIN_AVAILABLE_RAM_BYTES_GUARD = 320L * 1024L * 1024L    // bail out before Android LMK kills app
+    private const val TILE_OUT_GPU_STANDARD = 512
+    private const val TILE_OUT_GPU_SAFE = 384
+    private const val TILE_OUT_GPU_LOW = 320
     private const val TILE_OUT_CPU_STANDARD = 256
     private const val TILE_OUT_CPU_SAFE = 192
     private const val HALO_SRC_PX = 4
@@ -569,13 +572,13 @@ object GpuImageUpscaler {
         }
 
         val budgetBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasMemInfo) {
-            // Android 8+ stores Bitmap pixels in native heap; bound against system availMem so LMK never kills the app
-            val ratio = if (constrained || memInfo.lowMemory) 0.20 else 0.28
+            // Android 8+ stores Bitmap pixels in native heap; bound conservatively against availMem so LMK never kills the app
+            val ratio = if (constrained || memInfo.lowMemory) 0.14 else 0.18
             val availBudget = (memInfo.availMem * ratio).toLong()
             min(availBudget, ceilingBytes).coerceAtLeast(MIN_OUTPUT_BITMAP_BYTES)
         } else {
             // Pre-Oreo allocates Bitmap pixels inside the Dalvik/ART Java heap
-            val heapBudget = (javaFree * 0.40).toLong()
+            val heapBudget = (javaFree * 0.35).toLong()
             min(heapBudget, ceilingBytes).coerceAtLeast(MIN_OUTPUT_BITMAP_BYTES)
         }
 
@@ -639,8 +642,15 @@ object GpuImageUpscaler {
             val startMs = System.currentTimeMillis()
             val caps = detectVulkanCapabilities(context)
             val memoryTight = isDeviceMemoryTight(context)
-            val safeMaxDim = if (lowCpuMode || memoryTight) caps.recommendedMaxOutputDim else MAX_OUTPUT_DIMENSION
-            val maxPixels = computeSafeMaxOutputPixels(context, lowCpuMode || caps.isLowEndDevice || memoryTight)
+            val safeMaxDim = if (lowCpuMode || memoryTight || factor == UpscaleFactor.X4 && caps.totalRamGb <= 6.5) {
+                caps.recommendedMaxOutputDim
+            } else {
+                MAX_OUTPUT_DIMENSION
+            }
+            val maxPixels = computeSafeMaxOutputPixels(
+                context,
+                lowCpuMode || caps.isLowEndDevice || memoryTight || factor == UpscaleFactor.X4
+            )
             val (outW, outH, wasCapped) = resolveSafeTargetDimensions(
                 srcW = source.width,
                 srcH = source.height,
@@ -649,19 +659,38 @@ object GpuImageUpscaler {
                 maxPixelCount = maxPixels
             )
 
+            val needMb = (outW.toLong() * outH.toLong() * 4L) / (1024L * 1024L)
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            val availMb = if (am != null) {
+                am.getMemoryInfo(memInfo)
+                memInfo.availMem / (1024L * 1024L)
+            } else -1L
+            AppLogStore.beginOperation(
+                "Upscale",
+                "${factor.label} ${source.width}x${source.height} -> ${outW}x${outH} (~${needMb}MB, capped=$wasCapped, avail=${availMb}MB, mode=${engineMode.shortLabel}, vk=${caps.vulkanVersionLabel})"
+            )
+
             // Guard allocation with one GC retry if device is near heap threshold
             val allocated = try {
                 Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            } catch (_: OutOfMemoryError) {
+            } catch (oom: OutOfMemoryError) {
+                AppLogger.w("Upscale", "OOM saat alokasi ${outW}x${outH}, mencoba GC lalu ulang: ${oom.message}")
                 System.gc()
                 Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             }
             outputBitmap = allocated
 
-            val autoBlocksFragileVulkan = engineMode == UpscaleEngineMode.AUTO && caps.isIncompleteVulkanDriver
+            val gpuFlaggedUnstable = AppLogStore.gpuSafeFallbackEnabled.value
+            val autoPrefersSafeCpu = engineMode == UpscaleEngineMode.AUTO && (
+                caps.isIncompleteVulkanDriver ||
+                    gpuFlaggedUnstable ||
+                    memoryTight ||
+                    (factor == UpscaleFactor.X4 && caps.totalRamGb <= 6.5)
+                )
             val wantsGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 engineMode != UpscaleEngineMode.CPU_UNIVERSAL &&
-                !autoBlocksFragileVulkan
+                !autoPrefersSafeCpu
             val useCompatVk12 = when (engineMode) {
                 UpscaleEngineMode.VULKAN_1_2 -> true
                 UpscaleEngineMode.VULKAN_1_3 -> false
@@ -669,9 +698,21 @@ object GpuImageUpscaler {
                 UpscaleEngineMode.CPU_UNIVERSAL -> true
             }
 
+            if (autoPrefersSafeCpu) {
+                AppLogger.i(
+                    "Upscale",
+                    "AUTO memilih CPU Ubin Aman (vkParsial=${caps.isIncompleteVulkanDriver}, gpuGuard=$gpuFlaggedUnstable, ram=${"%.1f".format(java.util.Locale.US, caps.totalRamGb)}GB, factor=${factor.label})"
+                )
+            }
+
             val gpuTileStats: TileStats? = if (wantsGpu) {
+                AppLogStore.updateOperation(
+                    "GPU_AGSL",
+                    "${factor.label} ${source.width}x${source.height} -> ${outW}x${outH} (compatVk12=$useCompatVk12, vk=${caps.vulkanVersionLabel})"
+                )
                 runCatching {
                     upscaleWithAgslGpu(
+                        context = context,
                         source = source,
                         output = allocated,
                         outW = outW,
@@ -683,6 +724,8 @@ object GpuImageUpscaler {
                         compatVk12 = useCompatVk12,
                         onProgress = onProgress
                     )
+                }.onFailure { gpuErr ->
+                    AppLogger.e("GPU_AGSL", "Fallback ke CPU Ubin Aman karena error GPU", gpuErr)
                 }.getOrNull()
             } else {
                 null
@@ -700,7 +743,12 @@ object GpuImageUpscaler {
                     else -> "GPU AGSL Shader"
                 }
             } else {
+                AppLogStore.updateOperation(
+                    "CPU_TILED",
+                    "${factor.label} ${source.width}x${source.height} -> ${outW}x${outH} (lowCpu=$lowCpuMode, lowRam=${caps.totalRamGb <= 4.5 || memoryTight})"
+                )
                 finalTileStats = upscaleTiledCpu(
+                    context = context,
                     source = source,
                     output = allocated,
                     outW = outW,
@@ -712,8 +760,12 @@ object GpuImageUpscaler {
                     onProgress = onProgress
                 )
                 engineLabel = when {
-                    autoBlocksFragileVulkan ->
+                    gpuFlaggedUnstable && engineMode == UpscaleEngineMode.AUTO ->
+                        "CPU Ubin Aman (Guard GPU)"
+                    caps.isIncompleteVulkanDriver && engineMode == UpscaleEngineMode.AUTO ->
                         "CPU Ubin Aman (Vulkan Parsial)"
+                    autoPrefersSafeCpu ->
+                        "CPU Ubin Aman (${factor.label})"
                     engineMode == UpscaleEngineMode.CPU_UNIVERSAL ->
                         if (lowCpuMode) "CPU Ubin (Hemat Daya)" else "CPU Ubin (Bicubic+CAS)"
                     wantsGpu ->
@@ -728,6 +780,10 @@ object GpuImageUpscaler {
 
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             val mp = (outW.toLong() * outH.toLong()) / 1_000_000.0
+            AppLogStore.endOperation(
+                "Upscale",
+                "${outW}x${outH} (${String.format(java.util.Locale.US, "%.1f", mp)}MP) • ${finalTileStats.gridLabel} (${finalTileStats.totalTiles} ubin) • ${elapsed}ms • $engineLabel"
+            )
             val result = UpscaleResult(
                 outputBitmap = allocated,
                 previewBitmap = previewBitmap,
@@ -747,16 +803,21 @@ object GpuImageUpscaler {
             previewBitmap = null
             Result.success(result)
         } catch (e: CancellationException) {
+            AppLogStore.endOperation("Upscale", "Dibatalkan pengguna.")
             previewBitmap?.takeIf { !it.isRecycled }?.recycle()
             outputBitmap?.takeIf { !it.isRecycled }?.recycle()
             throw e
-        } catch (_: OutOfMemoryError) {
+        } catch (oom: OutOfMemoryError) {
+            AppLogger.e("Upscale", "OutOfMemoryError saat upscale", oom)
+            AppLogStore.endOperation("Upscale")
             previewBitmap?.takeIf { !it.isRecycled }?.recycle()
             outputBitmap?.takeIf { !it.isRecycled }?.recycle()
             Result.failure(
                 IllegalStateException("Memori tidak cukup untuk resolusi ini. Aktifkan Mode Hemat CPU atau coba skala 2×.")
             )
         } catch (e: Exception) {
+            AppLogger.e("Upscale", "Error saat upscale", e)
+            AppLogStore.endOperation("Upscale")
             previewBitmap?.takeIf { !it.isRecycled }?.recycle()
             outputBitmap?.takeIf { !it.isRecycled }?.recycle()
             Result.failure(e)
@@ -765,6 +826,7 @@ object GpuImageUpscaler {
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private suspend fun upscaleWithAgslGpu(
+        context: Context,
         source: Bitmap,
         output: Bitmap,
         outW: Int,
@@ -779,8 +841,8 @@ object GpuImageUpscaler {
         val srcW = source.width
         val srcH = source.height
         val tileSize = when {
-            isLowRam -> TILE_OUT_GPU_LOW
-            compatVk12 || lowCpuMode || factor == UpscaleFactor.X4 -> TILE_OUT_GPU_SAFE
+            isLowRam || factor == UpscaleFactor.X4 -> TILE_OUT_GPU_LOW
+            compatVk12 || lowCpuMode -> TILE_OUT_GPU_SAFE
             else -> TILE_OUT_GPU_STANDARD
         }
         val modeTag = if (compatVk12) "VK 1.2" else "VK 1.3"
@@ -872,7 +934,7 @@ object GpuImageUpscaler {
                         node.endRecording()
 
                         renderer.setContentRoot(node)
-                        renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                        renderer.createRenderRequest().syncAndDraw()
 
                         val img = imageReader.acquireLatestImage()
                             ?: error("GPU ImageReader tidak mengembalikan frame.")
@@ -905,6 +967,7 @@ object GpuImageUpscaler {
                             }
                         } finally {
                             img.close()
+                            runCatching { renderer.setContentRoot(null) }
                         }
                     } finally {
                         srcTile.recycle()
@@ -913,6 +976,19 @@ object GpuImageUpscaler {
                     doneTiles++
                     val pct = ((doneTiles * 100f) / totalTiles).roundToInt().coerceIn(0, 100)
                     onProgress(pct, "$modeTag Ubin • $doneTiles/$totalTiles (${cols}×${rows})")
+                    if (doneTiles % 8 == 0 || doneTiles == totalTiles) {
+                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        val mi = ActivityManager.MemoryInfo()
+                        val availMb = if (am != null) {
+                            am.getMemoryInfo(mi)
+                            mi.availMem / (1024L * 1024L)
+                        } else -1L
+                        AppLogStore.updateOperation("GPU_AGSL", "Ubin $doneTiles/$totalTiles (${outW}x${outH}) • sisa RAM ${availMb}MB")
+                        if (am != null && (mi.lowMemory || mi.availMem < MIN_AVAILABLE_RAM_BYTES_GUARD)) {
+                            AppLogger.w("GPU_AGSL", "Memori menipis (${availMb}MB) di ubin $doneTiles/$totalTiles, beralih aman.")
+                            error("RAM tersisa sangat rendah (${availMb} MB) saat render GPU.")
+                        }
+                    }
                     if (compatVk12 && lowCpuMode) {
                         delay(4L)
                     } else if (compatVk12 || lowCpuMode || factor == UpscaleFactor.X4) {
@@ -959,6 +1035,7 @@ object GpuImageUpscaler {
         profile: UpscaleProfile,
         lowCpuMode: Boolean,
         isLowRam: Boolean = false,
+        context: Context? = null,
         onProgress: (percent: Int, statusLabel: String) -> Unit
     ): TileStats = coroutineScope {
         val srcW = source.width
@@ -979,9 +1056,8 @@ object GpuImageUpscaler {
 
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val workers = when {
-            isLowRam && lowCpuMode -> 1
-            lowCpuMode || isLowRam -> min(2, cores)
-            else -> cores.coerceIn(1, 3)
+            isLowRam || lowCpuMode -> 1
+            else -> min(2, cores)
         }
 
         val coords = ArrayList<Pair<Int, Int>>(totalTiles)
@@ -1053,6 +1129,18 @@ object GpuImageUpscaler {
 
             val pct = ((doneTiles * 100f) / totalTiles).roundToInt().coerceIn(0, 100)
             onProgress(pct, "Ubin CPU • $doneTiles/$totalTiles (${cols}×${rows})")
+            if (context != null && (doneTiles % 16 == 0 || doneTiles == totalTiles)) {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val mi = ActivityManager.MemoryInfo()
+                if (am != null) {
+                    am.getMemoryInfo(mi)
+                    AppLogStore.updateOperation("CPU_TILED", "Ubin $doneTiles/$totalTiles • sisa RAM ${mi.availMem / (1024L * 1024L)}MB")
+                    if (mi.lowMemory || mi.availMem < MIN_AVAILABLE_RAM_BYTES_GUARD) {
+                        AppLogger.w("CPU_TILED", "Memori menipis (${mi.availMem / (1024L * 1024L)}MB) di ubin $doneTiles/$totalTiles, menghentikan agar bebas force close.")
+                        error("RAM tersisa sangat rendah (${mi.availMem / (1024L * 1024L)} MB). Tutup aplikasi lain atau gunakan skala 2×.")
+                    }
+                }
+            }
             if (lowCpuMode) delay(2L)
             idx = batchEnd
         }
@@ -1327,6 +1415,8 @@ object GpuImageUpscaler {
                 )
                 SavedUpscaleFile(uri, fileName, dest.length())
             }
+        }.onFailure { err ->
+            AppLogger.e("UpscaleSave", "Gagal menyimpan hasil upscale ${bitmap.width}x${bitmap.height}", err)
         }
     }
 }

@@ -5,6 +5,9 @@
     <string name="nav_qc">QC</string>
     <string name="nav_presets">Presets</string>
     <string name="nav_history">History</string>
+    <string name="nav_logcat">Logcat</string>
+    <string name="logcat_title">Logcat &amp; Crash Guard</string>
+    <string name="logcat_tagline">Pantau log proses, jejak RAM &amp; laporan force close</string>
     <string name="qc_title">QC &amp; Anti-Similar</string>
     <string name="qc_tagline">Saring Similar Content &amp; cek kualitas gambar AI sebelum upload</string>
     <string name="market_title">Riset Pasar &amp; Brief SEO</string>

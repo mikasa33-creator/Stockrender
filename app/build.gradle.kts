@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.stockrender.vxkmpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 16
-    versionName = "0.2.4"
+    versionCode = 17
+    versionName = "0.2.5"
 
     val dotEnvProps = Properties().apply {
       val envFile = rootProject.file(".env")

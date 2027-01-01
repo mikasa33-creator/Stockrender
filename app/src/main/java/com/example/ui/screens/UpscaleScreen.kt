@@ -110,6 +110,7 @@ fun UpscaleScreen(
     viewModel: UpscaleViewModel,
     onRequirePro: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    onOpenLogcat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -364,12 +365,26 @@ fun UpscaleScreen(
                             color = SignalFailContainer,
                             border = BorderStroke(1.dp, SignalFail.copy(alpha = 0.5f))
                         ) {
-                            Text(
-                                text = uiState.status.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalFail,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = uiState.status.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SignalFail
+                                )
+                                OutlinedButton(
+                                    onClick = onOpenLogcat,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("upscale_error_open_logcat"),
+                                    border = BorderStroke(1.dp, SignalFail.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalFail)
+                                ) {
+                                    Text("Buka Logcat & Diagnostik", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -983,13 +998,17 @@ private fun BeforeAfterComparator(
                 border = BorderStroke(1.dp, StudioBorder)
             ) {
                 Text(
-                    text = if (upscaled != null) "ASLI" else "${original.width}×${original.height}",
+                    text = when {
+                        safeUpscaled != null -> "ASLI"
+                        safeOriginal != null -> "${safeOriginal.width}×${safeOriginal.height}"
+                        else -> "ASLI"
+                    },
                     style = MonoSpecStyle.copy(fontSize = 10.sp),
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
-            if (upscaled != null) {
+            if (safeUpscaled != null) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color.Black.copy(alpha = 0.68f),
@@ -1005,7 +1024,7 @@ private fun BeforeAfterComparator(
             }
         }
 
-        if (upscaled != null) {
+        if (safeUpscaled != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

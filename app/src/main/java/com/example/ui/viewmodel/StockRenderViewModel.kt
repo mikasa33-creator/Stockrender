@@ -51,7 +51,8 @@ enum class AppTab {
     UPSCALE,
     QUALITY,
     PRESETS,
-    HISTORY
+    HISTORY,
+    LOGCAT
 }
 
 sealed interface RenderStatus {

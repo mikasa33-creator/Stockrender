@@ -57,4 +57,36 @@ object ShareHelper {
         }
         context.startActivity(Intent.createChooser(intent, "Bagikan Gambar Upscale"))
     }
+
+    suspend fun shareTextFile(
+        context: Context,
+        content: String,
+        fileName: String = "stockrender_logcat.txt",
+        chooserTitle: String = "Bagikan Logcat StockRender"
+    ) {
+        val safeName = File(fileName).name
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "stockrender_logcat.txt" }
+            .let { if (it.endsWith(".txt", ignoreCase = true) || it.endsWith(".log", ignoreCase = true)) it else "$it.txt" }
+        val uri = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, safeName)
+            file.writeText(content, Charsets.UTF_8)
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, chooserTitle)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, chooserTitle).apply {
+            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
 }

@@ -17,7 +17,7 @@ Fitur yang tersedia di versi desktop mandiri:
 ### Cara A: Pasang Paket `.deb` (Ubuntu / Debian / Mint / Pop!_OS)
 Unduh `stockrender_<versi>_all.deb` dari halaman **GitHub Releases**, lalu jalankan:
 ```bash
-sudo dpkg -i stockrender_0.2.4_all.deb
+sudo dpkg -i stockrender_0.2.5_all.deb
 stockrender
 ```
 Setelah terpasang, ikon **StockRender** juga otomatis muncul di menu aplikasi Linux. Untuk menghapus:
@@ -27,7 +27,7 @@ sudo apt remove stockrender
 
 ### Cara B: Pasang dari File `.tar.gz` / Repositori (Semua Distro Linux)
 ```bash
-tar -xzf StockRender-v0.2.4-linux.tar.gz
+tar -xzf StockRender-v0.2.5-linux.tar.gz
 cd desktop-linux
 chmod +x install.sh uninstall.sh launch.sh
 ./install.sh
@@ -61,7 +61,7 @@ Jika Anda membutuhkan fitur penuh versi Android (**render MP4 4K HEVC/H.264 nati
 3. Jalankan skrip helper:
    ```bash
    cd desktop-linux
-   ./install.sh --waydroid ../StockRender-v0.2.4-debug.apk
+   ./install.sh --waydroid ../StockRender-v0.2.5-debug.apk
    ```
 4. APK `StockRender` sudah dirancang siap-desktop (`touchscreen` opsional, jendela dapat diubah ukurannya tanpa restart, dan otomatis memakai navigasi samping `NavigationRail` pada jendela lebar `>= 600dp`).
 
